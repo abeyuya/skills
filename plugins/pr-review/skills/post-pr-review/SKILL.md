@@ -29,7 +29,7 @@ PR レビュー結果を **「1つの Review」として投稿** する手順を
 
 ### GitHub アクセスチャネル (任意)
 
-- `CHANNEL`: `gh` / `mcp` / `gh-rest`。投稿に使う経路。caller (`run-pr-review` Step 1) が解決済みならその値を渡す。**未指定なら `run-pr-review` Step 1-2 と同じ手順で自力解決する** (gh probe (REST と GraphQL の両方が通れば gh) → MCP ツールの有無 → gh の REST だけが通れば gh-rest → どれも不可ならエラー停止。解決手順は `run-pr-review` Step 1-2 を正典とする)。gh と MCP は対等な正規チャネル。本 skill の投稿は REST (`gh api .../reviews`) だけで完結するので、`gh-rest` でも `gh` と同じ手順 2-a で投稿する (Claude Code のクラウドセッションで MCP が無いときがこれに当たる)。
+- `CHANNEL`: `gh` / `mcp` / `gh-rest`。投稿に使う経路。caller (`run-pr-review` Step 1) が解決済みならその値を渡す。**未指定なら `run-pr-review` Step 1-2 と同じ手順で自力解決する** (gh probe (REST と GraphQL の両方が通れば gh) → MCP ツールの有無 → REST は通り GraphQL が `GitHub GraphQL is not available` の 403 なら gh-rest → どれにも当たらなければエラー停止。解決手順は `run-pr-review` Step 1-2 を正典とする)。gh と MCP は対等な正規チャネル。本 skill の投稿は REST (`gh api .../reviews`) だけで完結するので、`gh-rest` でも `gh` と同じ手順 2-a で投稿する (Claude Code のクラウドセッションで MCP が無いときがこれに当たる)。
 
 ### Payload スキーマ
 

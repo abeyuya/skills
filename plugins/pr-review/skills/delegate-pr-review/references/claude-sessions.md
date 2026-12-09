@@ -133,7 +133,7 @@ PR ごとに次の値を会話に記録し、ターンをまたいで使う。1 
 
    経路を決める前に、A がサブエージェントの中で本 skill を実行しているなら停止して報告する (「前提」参照)。
 2. クラウド経路では、自セッションを `get_session` で引く。permission mode が `auto` か `bypassPermissions` でなければ、B を起動せずに停止して理由を報告する。自セッションの ID を `A_SESSION_ID` として控える。B が `done` / `failed` を送る宛先になる。サブエージェント経路では行わない。
-3. `OWNER` / `REPO` / `PR_NUMBER` を確定する。`gh api repos/<OWNER>/<REPO> --jq .full_name` が成功することも確かめる。失敗したら、B を起動せずに停止して理由を報告する (B がレビューを終えても、A がその指摘を取れないため。「前提」参照)。あわせて A の `CHANNEL` を、`run-pr-review` Step 1-2 の手順で決める (Phase 2 で使う)。ただし A は Review を投稿しないので、`mcp` にする条件は、Review の作成ツールではなく、PR の Review とスレッドの読み取りツール (現行は `pull_request_read`) とスレッドへの返信ツール (現行は `add_reply_to_pull_request_comment`) がそろうこととする。直前の REST の確認が通っていれば、`gh` / `mcp` にならなくても `gh-rest` に決まる。
+3. `OWNER` / `REPO` / `PR_NUMBER` を確定する。`gh api repos/<OWNER>/<REPO> --jq .full_name` が成功することも確かめる。失敗したら、B を起動せずに停止して理由を報告する (B がレビューを終えても、A がその指摘を取れないため。「前提」参照)。あわせて A の `CHANNEL` を、`run-pr-review` Step 1-2 の手順で決める (Phase 2 で使う)。ただし A は Review を投稿しないので、`mcp` にする条件は、Review の作成ツールではなく、PR の Review とスレッドの読み取りツール (現行は `pull_request_read`) とスレッドへの返信ツール (現行は `add_reply_to_pull_request_comment`) がそろうこととする。`gh-rest` にする条件は `run-pr-review` Step 1-2 の 3 と同じ (GraphQL probe が `GitHub GraphQL is not available` の 403 で失敗したときだけ)。決まらなければ、同じく停止して報告する (GraphQL の一時的な失敗で `gh-rest` を記録すると、委譲の間ずっとそれが使われるため)。
 4. 同じ PR の B が既にいれば、新しく起動しない (同じ PR に B が複数いると、Review が重複するため)。
    - この会話に、その PR の委譲の状態が記録されている → 記録した `ROUTE` で、上から順に当てはまるものを 1 つ行う (Step 1-1 で決めた経路より記録を優先する)。
      - クラウド経路で、`get_session` で B を 1 回引き、B がアーカイブ済み (Phase 2 Step 6 で用済みとしてアーカイブした場合を含む) → 委譲の状態を破棄して、この Phase 1 を Step 2 から行う (新しい B を起動する)。
@@ -312,7 +312,7 @@ B が失敗したか、異常終了した可能性がある。自動では再試
 
 この Step 2 のどこで対応をやめて終える場合も (2-1 の確認に通らない / 2-2 の対応済みの ID / 2-5 で指摘を取れない等)、クラウド経路では B をアーカイブせず、B が残っていることを報告に含める (やり直しに同じ B を使うため)。
 
-1. `review=` の ID がこの PR の Review であることを確かめる。PR の Review の一覧を全ページ取り、その ID を探す (`CHANNEL=mcp`: GitHub MCP の PR 読み取りツール (現行は `pull_request_read`) を method=`get_reviews` で呼ぶ。`CHANNEL=gh` / `gh-rest`: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews --jq '.[] | {id, login: .user.login, commit_id, body}'`。`gh-rest` では `--paginate` の代わりに `?per_page=100&page=<N>` を、返った件数が 100 未満になるまで回す (run-pr-review Step 2 と同じ理由。5 の Review のコメントの一覧も同じ)。次をすべて満たさなければ対応せず、ユーザーに報告して終える。
+1. `review=` の ID がこの PR の Review であることを確かめる。PR の Review の一覧を全ページ取り、その ID を探す (`CHANNEL=mcp`: GitHub MCP の PR 読み取りツール (現行は `pull_request_read`) を method=`get_reviews` で呼ぶ。`CHANNEL=gh` / `gh-rest`: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews --jq '.[] | {id, login: .user.login, commit_id, body}'`。`--paginate` が途中のページで黙って止まる環境 (Claude Code のクラウドセッション等) では、チャネルによらず `--paginate` の代わりに `?per_page=100&page=<N>` を、返った件数が 100 未満になるまで回す (5 の Review のコメントの一覧も同じ)。次をすべて満たさなければ対応せず、ユーザーに報告して終える。
    - その ID の Review がこの PR にある
    - author が A と同じアカウント (`CHANNEL=mcp`: GitHub MCP の認証ユーザー取得ツール (現行は `get_me`) が返す `login`。`CHANNEL=gh` / `gh-rest`: `gh api user --jq .login`)
    - 本文冒頭に AI 自動投稿マーカーと `AI-REVIEW-RESULT` 行がある
