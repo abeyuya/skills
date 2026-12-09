@@ -11,7 +11,7 @@ description: PR の過去レビュースレッドのうち、指摘どおりに�
 ## 入力
 
 - `OWNER` / `REPO` / `PR_NUMBER`: 対象 PR
-- `CHANNEL` (任意): GitHub アクセスチャネル。`gh` または `mcp`。caller (`run-pr-review` Step 1) が解決済みならその値を使う。**未指定なら `run-pr-review` Step 1-2 と同じ手順で自力解決する** (gh probe (REST と GraphQL の両方が通れば gh) → MCP ツールの有無 → どちらも不可ならエラー停止。解決手順は `run-pr-review` Step 1-2 を正典とする)。gh と MCP は対等な正規チャネル。
+- `CHANNEL` (任意): GitHub アクセスチャネル。`gh` / `mcp` / `gh-rest`。caller (`run-pr-review` Step 1) が解決済みならその値を使う。**未指定なら `run-pr-review` Step 1-2 と同じ手順で自力解決する** (gh probe (REST と GraphQL の両方が通れば gh) → MCP ツールの有無 → gh の REST だけが通れば gh-rest → どれも不可ならエラー停止。解決手順は `run-pr-review` Step 1-2 を正典とする)。gh と MCP は対等な正規チャネル。`gh-rest` では resolve できないので何もせずに終える (Step 0)。
 - `THREAD_RESOLVE_SCOPE`: resolve 範囲
   - `all` (デフォルト): すべての未 resolve スレッドを対象に、author 種別 (本レビュアー Bot / 他 Bot レビュアー / 人間レビュアー) を問わず resolve 候補にする。
   - `own`: 本アクション自身 (claude-code-action が用いる Bot) が author のスレッドのみ resolve 候補にする。判定は自身の過去コメントの `author.login` と一致するか否かで行う。判定が困難な場合は resolve しない。
@@ -35,9 +35,11 @@ description: PR の過去レビュースレッドのうち、指摘どおりに�
 
 ## 手順
 
-### Step 0. THREAD_RESOLVE_SCOPE のチェック
+### Step 0. THREAD_RESOLVE_SCOPE と CHANNEL のチェック
 
 `THREAD_RESOLVE_SCOPE=none` の場合は何もせず終了する。
+
+`CHANNEL=gh-rest` の場合も、スレッドの取得・返信・resolve をせずに終え、Step 5 で見送ったことを caller に報告する。スレッドの resolve は GraphQL の `resolveReviewThread` か GitHub MCP の resolve ツールでしかできず、REST には無い。返信だけ先に投稿すると「resolve します」と書いたまま畳まれないスレッドが残るので、返信もしない。Claude Code のクラウドセッションの GraphQL 403 が案内する CCR 専用ルート (`.../ccr/comments/{comment_id}/resolve`) は使わない (理由は plugin README「GitHub アクセスチャネル」)。
 
 ### Step 1. レビュースレッド一覧を取得する
 
@@ -182,7 +184,7 @@ resolve が失敗した場合は **再試行せず次のスレッドへ進む** 
 
 ### Step 5. caller への報告
 
-以下の件数をそれぞれ分けて caller に返す (caller がレビュー本文の総括に「既存指摘のうち N 件は対応済みのためスレッドを resolve しました」と1〜2文で記載できるように)。**4 件種別の合計は「未 resolved スレッド総数」と一致**するように振り分ける (既 resolved は対象外で別枠。CHANNEL=mcp で返信か resolve のツールが無く Step 1 で何もせずに終えた回だけは、スレッドを取得していないので総数が分からず、4 件種別はすべて 0 になる。この回は不変条件の対象外で、下の別枠の項目で必ず知らせる):
+以下の件数をそれぞれ分けて caller に返す (caller がレビュー本文の総括に「既存指摘のうち N 件は対応済みのためスレッドを resolve しました」と1〜2文で記載できるように)。**4 件種別の合計は「未 resolved スレッド総数」と一致**するように振り分ける (既 resolved は対象外で別枠。CHANNEL=mcp で返信か resolve のツールが無く Step 1 で何もせずに終えた回と、CHANNEL=gh-rest で Step 0 で終えた回だけは、スレッドを取得していないので総数が分からず、4 件種別はすべて 0 になる。この回は不変条件の対象外で、下の別枠の項目で必ず知らせる):
 
 - resolve したスレッド件数 (Step 4 まで成功したもの)
 - コメント投稿失敗で resolve を見送った件数 (Step 3-2 の返信投稿が失敗したもの。CHANNEL=gh なら `addPullRequestReviewThreadReply`、CHANNEL=mcp なら返信ツールの失敗)
@@ -192,5 +194,6 @@ resolve が失敗した場合は **再試行せず次のスレッドへ進む** 
 別枠で参考表示する項目 (4 件種別の合計には含めない):
 
 - CHANNEL=mcp で返信か resolve のツールが無く、Step 1 で何もせずに終えた場合はその旨 (どのツールが無かったか)。この回は 4 件種別がすべて 0 になるので、resolve 対象が無かった回と区別できるよう必ず書く
+- CHANNEL=gh-rest で Step 0 で何もせずに終えた場合はその旨 (「gh の GraphQL が使えず GitHub MCP も無いため、過去スレッドの resolve を見送った。resolve するには GitHub MCP を接続して再実行する」)。上の項目と同じく 4 件種別はすべて 0 になるので、必ず書く
 - 既に `isResolved=true` で対象外だったスレッド件数 (触っていない)
 - `THREAD_RESOLVE_SCOPE=own` で `SELF_LOGIN` 推定が困難で skill 自体を skip した場合は、その旨を明示する。

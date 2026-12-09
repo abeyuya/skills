@@ -40,7 +40,7 @@ caller から渡されていればそれを使う。未指定なら `git remote 
 
 #### 1-2. GitHub アクセスチャネル (`CHANNEL`) の解決
 
-後続 step の GitHub API 操作 (Step 2 の PR メタ / reviewThreads / CI ログ取得、Step 4 の投稿、Step 5 の resolve) で使うチャネルを本 step で 1 回だけ確定し、`CHANNEL` として保持する。gh チャネルは REST (`gh api repos/...` / Review 投稿 / CI ログ) と GraphQL (`gh pr view` / reviewThreads の取得 / スレッドへの reply・resolve) の両方を使うので、**gh の probe は REST と GraphQL の 2 本を打つ**:
+後続 step の GitHub API 操作 (Step 2 の PR メタ / reviewThreads / CI ログ取得、Step 4 の投稿、Step 5 の resolve) で使うチャネルを本 step で 1 回だけ確定し、`CHANNEL` として保持する。値は `gh` / `mcp` / `gh-rest` の 3 つ。gh チャネルは REST (`gh api repos/...` / Review 投稿 / CI ログ) と GraphQL (`gh pr view` / reviewThreads の取得 / スレッドへの reply・resolve) の両方を使うので、**gh の probe は REST と GraphQL の 2 本を打つ**:
 
 ```bash
 # REST probe
@@ -56,11 +56,14 @@ gh api graphql \
 
 1. REST probe と GraphQL probe が両方とも exit code 0 で終わる → `CHANNEL=gh`。成否は exit code で判定し、出力の有無では判定しない (gh は HTTP エラーのときもエラー本文を stdout に出すので、「非空なら成功」とすると 403 を成功と取り違える)。
 2. 1 が不成立で、GitHub MCP サーバーのツールで PR の読み取りと Review の作成・submit ができる (執筆時点の名前では `pull_request_read` と `pull_request_review_write` に当たるツールが同じサーバーにある) → `CHANNEL=mcp`。特定の接頭辞 (`mcp__github__` 等) の有無では判定しない (下記「MCP ツール名の扱い」)。GitHub に関わる MCP サーバーがあっても、これがそろわなければ (例: インラインコメントの作成だけができるサーバー) `CHANNEL=mcp` にしない。ツール名だけが deferred tool として見えている場合も、ToolSearch 等で読み込めば使えるので「利用可能」とみなす (method がそろっているかは読み込んだ schema で確かめる)。1 が不成立になるのは、gh が使えない場合 (未インストール / 未認証 / 403) と、**REST は通るが GraphQL だけが遮断される場合** の 2 通り。後者は Claude Code のクラウドセッション (web / remote) で起きる: gh はプロキシ経由で REST に届くが、GraphQL は HTTP 403 (`GitHub GraphQL is not available from Claude Code sessions`) で拒否される。ここで gh を選ぶと、Step 2 の `gh pr view` と reviewThreads 取得、Step 5 の reply / resolve が途中で失敗する。だから REST probe の成功だけで gh を選ばない。
-3. どちらも不可 → エラー停止し、caller に「gh を認証するか、GitHub MCP を接続してほしい」と報告する。REST probe だけ成功していた場合は「gh は REST には届くが GraphQL を使えない (Claude Code のクラウドセッション等)。GitHub MCP を接続してほしい」と、原因が GraphQL であることを報告に含める。どちらの場合も probe のエラー出力を報告に添える (GraphQL probe が一時的なエラー (5xx / rate limit) で落ちただけなのに、MCP の接続を求める報告で利用者を誤った対処に導かないため)。
+3. 1 / 2 が不成立で、REST probe だけが exit code 0 で終わっていた → `CHANNEL=gh-rest` (gh の REST だけを使う)。MCP の無いクラウドセッションがこれに当たる。gh チャネルで GraphQL を使う箇所は REST に置き換える (Step 2 の各箇条の `CHANNEL=gh-rest`)。REST に代わりの無い過去スレッドの resolve (Step 5) だけは見送り、レビューの投稿までは行う。GraphQL probe のエラー出力は控えておき、Step 6 の報告に添える (GraphQL probe が一時的なエラー (5xx / rate limit) で落ちただけの回も gh-rest になり resolve を見送るので、caller が原因を見分けられるようにするため)。
+4. どれも不可 → エラー停止し、caller に「gh を認証するか、GitHub MCP を接続してほしい」と報告し、probe のエラー出力を添える。
 
-クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`/repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` 等) を案内するが、本 skill 群はこれを使わない (公開ドキュメントが無く、返り値にスレッドの node ID・author・本文が無いため。README「GitHub アクセスチャネル」参照)。GraphQL probe が失敗したら 2 / 3 に従う。
+優先順は gh → MCP → gh-rest。gh-rest を最後にするのは、resolve ができない分だけ gh / MCP より機能が欠けるため。MCP があるなら、gh の REST が通っていても MCP を選ぶ。
 
-gh と MCP は**対等な正規チャネル** (MCP は劣化代替ではない)。GitHub Actions では通常 gh だけが (REST・GraphQL とも) 使え、クラウドセッションでは gh が REST 限定なので MCP だけが全 step を通せる。だからどちらか一方に決め打ちしない。確定した `CHANNEL` は Step 4 (`post-pr-review`) / Step 5 (`resolve-pr-threads`) にもそのまま転送し、skill 間で判定をブレさせない。
+クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`/repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` 等) を案内するが、本 skill 群はこれを使わない (gh-rest でも使わない。理由は README「GitHub アクセスチャネル」)。GraphQL probe が失敗したら 2 / 3 / 4 に従う。
+
+gh と MCP は**対等な正規チャネル** (MCP は劣化代替ではない)。GitHub Actions では通常 gh だけが (REST・GraphQL とも) 使え、クラウドセッションでは gh が REST 限定なので MCP だけが全 step を通せる。だからどちらか一方に決め打ちしない。gh-rest は、そのどちらも使えないときに、resolve 以外を通すための縮退チャネル。確定した `CHANNEL` は Step 4 (`post-pr-review`) / Step 5 (`resolve-pr-threads`) にもそのまま転送し、skill 間で判定をブレさせない。
 
 ##### MCP ツール名の扱い (本 plugin 共通の正典)
 
@@ -79,7 +82,7 @@ gh と MCP は**対等な正規チャネル** (MCP は劣化代替ではない)�
 
 caller から渡されていればそれを使う。未指定なら現在のブランチ (`git rev-parse --abbrev-ref HEAD`) に紐づく open PR を引く:
 
-- `CHANNEL=gh`: `gh api -X GET repos/<OWNER>/<REPO>/pulls -f head=<OWNER>:<現在ブランチ名> -f state=open --jq 'map(.number)'` で open な PR の番号の配列 (例: `[73]`) を得る。exit code が非 0 (HTTP / ネットワーク / jq のいずれかのエラー) なら、stdout と stderr をすべて添えて API エラーとして停止する。
+- `CHANNEL=gh` / `CHANNEL=gh-rest`: `gh api -X GET repos/<OWNER>/<REPO>/pulls -f head=<OWNER>:<現在ブランチ名> -f state=open --jq 'map(.number)'` で open な PR の番号の配列 (例: `[73]`) を得る。exit code が非 0 (HTTP / ネットワーク / jq のいずれかのエラー) なら、stdout と stderr をすべて添えて API エラーとして停止する。
 - `CHANNEL=mcp`: PR 一覧のツール (現行は `list_pull_requests`) を `owner` / `repo` / `head=<OWNER>:<現在ブランチ名>` / `state=open` で呼ぶ。ツールがエラーを返した場合と、応答が PR の配列でない場合は、その内容を添えて API エラーとして停止する。
 
 どちらのチャネルも、返った配列がちょうど 1 件ならその PR の番号を使う。API エラーを「PR が無い」と取り違えると、caller に PR 番号の明示を促すだけで本当の原因 (リポジトリがセッションに追加されていない / 認証切れ等) が伝わらないので、件数の判定は API 呼び出しが成功した回だけ行う。gh 経路を `gh pr view <ブランチ名>` にしないのは、open な PR が無いと同じブランチの close / merge 済み PR を返すため。リポジトリは Step 1-1 で確定した `OWNER`/`REPO` をパスで明示する (gh のデフォルトリポジトリ設定に頼ると、origin から抽出した `OWNER`/`REPO` と別リポジトリの PR を引いて Step 2 以降と食い違うため)。
@@ -92,19 +95,22 @@ caller から渡されていればそれを使う。未指定なら現在のブ�
 
 `EXPECTED_HEAD_SHA` 指定時は、以下の PR メタ情報の head SHA と一致することを先に確認する。不一致・取得不能なら Step 3〜5 を行わず Step 6 へ進む。
 
-本 step の取得はすべて Step 1 で確定した `CHANNEL` の経路で行う。cwd の git remote と PR の所属リポジトリが異なる場合 (ドッグフーディングや別リポジトリ向け caller) に意図しない PR を参照しないよう、対象リポジトリは常に明示する: `CHANNEL=gh` では Step 1 で確定した `OWNER`/`REPO` を `--repo <OWNER>/<REPO>` で必ず明示し (`gh api graphql` は除く)、`CHANNEL=mcp` では各ツールの必須引数 `owner` / `repo` に Step 1 の値を渡す (引数が必須なので明示が内在化される)。
+本 step の取得はすべて Step 1 で確定した `CHANNEL` の経路で行う。cwd の git remote と PR の所属リポジトリが異なる場合 (ドッグフーディングや別リポジトリ向け caller) に意図しない PR を参照しないよう、対象リポジトリは常に明示する: `CHANNEL=gh` では Step 1 で確定した `OWNER`/`REPO` を `--repo <OWNER>/<REPO>` で必ず明示し (`gh api graphql` は除く)、`CHANNEL=gh-rest` では `gh api repos/<OWNER>/<REPO>/...` のパスに含め、`CHANNEL=mcp` では各ツールの必須引数 `owner` / `repo` に Step 1 の値を渡す (引数が必須なので明示が内在化される)。
 
 - **PR メタ情報** (title / body / head ref / head SHA / base ref):
   - `CHANNEL=gh`: `gh pr view <PR_NUMBER> --repo <OWNER>/<REPO> --json title,body,headRefName,headRefOid,baseRefName,statusCheckRollup` (CI 状態 `statusCheckRollup` も同時に取れる)。
   - `CHANNEL=mcp`: PR 読み取りツール (現行は `pull_request_read`) を method=`get` で呼ぶ (`head.sha` = headRefOid 相当 / `head.ref` = headRefName 相当 / `base.ref` = baseRefName 相当)。
-  - head SHA (`headRefOid`) を控え、Step 4 で `post-pr-review` の `COMMIT_ID` 引数 (force-push / rebase での行ズレによる誤コメント防止) として常時転送する。**ただし `compose-review` が返した `commit_id` が控えた値と異なる場合は、Step 2 と同じ経路 (`CHANNEL` に応じた `gh pr view --json headRefOid` / PR 読み取りツールの method=`get`) で head SHA を取り直し、`compose-review` の `commit_id` と一致すればそれを転送する** (`compose-review` は Step 1 で force-push を検知すると head を取り直すが、`gh` が使えない環境では API と突き合わせずに決めているため、投稿前に本 skill 側で裏を取る)。**一致しなければ投稿せず停止し、Step 6 で再実行を促す** — API の現 head に差し替えて投稿すると、レビューした差分 (`compose-review` の `commit_id`) と投稿先の head がずれ、コメントの anchor と CI の head SHA 照合が崩れるため。`compose-review` が `commit_id` を返さなかった回だけ控えた `headRefOid` を使う。**`COMMIT_ID` の値の決め方の正典はこの箇条** (Step 4 はここを参照する)。`baseRefName` (PR の base ブランチ名) も控え、Step 3 で `compose-review` の `BASE_BRANCH` として転送する (非 default base の PR で compose-review が git 主経路の base を default branch に誤推定し差分範囲がズレるのを防ぐ)。
+  - `CHANNEL=gh-rest`: `gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER> --jq '{title, body, headRefName: .head.ref, headRefOid: .head.sha, baseRefName: .base.ref}'`。CI 状態は下記「CI 状態と失敗ログ」で別に取る。
+  - head SHA (`headRefOid`) を控え、Step 4 で `post-pr-review` の `COMMIT_ID` 引数 (force-push / rebase での行ズレによる誤コメント防止) として常時転送する。**ただし `compose-review` が返した `commit_id` が控えた値と異なる場合は、Step 2 と同じ経路 (`CHANNEL` に応じた `gh pr view --json headRefOid` / PR 読み取りツールの method=`get` / `gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER> --jq .head.sha`) で head SHA を取り直し、`compose-review` の `commit_id` と一致すればそれを転送する** (`compose-review` は Step 1 で force-push を検知すると head を取り直すが、`gh` が使えない環境では API と突き合わせずに決めているため、投稿前に本 skill 側で裏を取る)。**一致しなければ投稿せず停止し、Step 6 で再実行を促す** — API の現 head に差し替えて投稿すると、レビューした差分 (`compose-review` の `commit_id`) と投稿先の head がずれ、コメントの anchor と CI の head SHA 照合が崩れるため。`compose-review` が `commit_id` を返さなかった回だけ控えた `headRefOid` を使う。**`COMMIT_ID` の値の決め方の正典はこの箇条** (Step 4 はここを参照する)。`baseRefName` (PR の base ブランチ名) も控え、Step 3 で `compose-review` の `BASE_BRANCH` として転送する (非 default base の PR で compose-review が git 主経路の base を default branch に誤推定し差分範囲がズレるのを防ぐ)。
 - **既存レビュー / コメント** (compose-review に渡す重複指摘抑制用 context):
   - `CHANNEL=gh`: GraphQL で `reviewThreads` を取得する。GraphQL は `-f owner=<OWNER> -f name=<REPO> -F number=<PR_NUMBER>` で渡す (`owner` / `name` は文字列のまま送る `-f`。`-F` は `2048` / `true` / `null` のような値を数値・真偽値・null に変換し、`String!` 変数と型が合わずに失敗する。`number` は `Int!` なので `-F`)。`reviewThreads(first: 100)` は API の 1 ページ上限なので、`pageInfo { hasNextPage endCursor }` を取得し `hasNextPage` が `true` の間 `-F after=<endCursor>` で全件取得する。各スレッドの `path` / `line` / `comments.nodes[].body` まで取る。
   - `CHANNEL=mcp`: PR 読み取りツールを method=`get_review_comments` で呼ぶ。スレッド単位で `path` / `line` / 各コメント `body` が返る。`pageInfo.hasNextPage` が `true` の間 `after=<endCursor>` を付けて全件取得する (`perPage` は最大 100)。
+  - `CHANNEL=gh-rest`: REST のレビューコメント一覧 `gh api "repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/comments?per_page=100&page=<N>"` を `<N>=1` から順に、返った件数が 100 未満になるまで取る (`--paginate` は途中のページで黙って止まる環境があるので使わない)。REST にはスレッドの単位が無いので、`in_reply_to_id` が無いコメントをスレッドの先頭とし、`in_reply_to_id` が先頭の `id` を指すコメントをその返信としてまとめる。位置は先頭コメントの `path` と `line` (outdated で `line` が `null` なら `original_line`) を使う。resolve 済みかは REST では分からないので、gh / mcp と同じく resolve 済みのスレッドも含める。
   - 整形 (チャネル共通): 各スレッドを `<path>:<line> - <主旨 1〜2 文要約>` の形式で 1 行ずつ整形し改行で連結したテキストを **`EXISTING_THREADS_CONTEXT`** として保持する (`path:line` を必ず併記。自由文の段落要約では位置が落ちて dedupe 精度が下がる)。要約はコメント本文 (コード断片 / 設定例 `ENV=production` 等を含み得る) から作るため、各要約内の改行は除去して 1 スレッド 1 行に保ち、`^[A-Z_]+=` 行頭パターンが生じる場合は `CI_FAILURE_CONTEXT` と同様に先頭にスペース 1 文字を入れて escape する (compose-review 側 KEY=VALUE parser の早期切断防止。context 2 値で escape 方針を揃える)。
 - **CI 状態と失敗ログ**: 失敗ジョブがあれば **失敗したジョブのログだけをピンポイントで読む** (全ジョブ一括のログ取得はログが巨大化しトークン上限超過 / タイムアウトを招くため使わない)。
   - `CHANNEL=gh`: `statusCheckRollup` に `FAILURE` のジョブがあれば、`statusCheckRollup.contexts[].detailsUrl` の末尾 (`https://github.com/<O>/<R>/actions/runs/<RUN_ID>/job/<JOB_ID>`) から `JOB_ID` を取り、失敗ジョブごとに `gh run view --job=<JOB_ID> --log --repo <OWNER>/<REPO>` で対象ジョブのログのみを取得する (`detailsUrl` に `JOB_ID` が無い旧形式では `RUN_ID` を取り `gh run view <RUN_ID> --log-failed --repo <OWNER>/<REPO>` で失敗 step に絞る)。
   - `CHANNEL=mcp`: PR 読み取りツールを method=`get_check_runs` で呼び head commit の check runs を取得する。加えて **method=`get_status` (combined commit status) も取得する**: `statusCheckRollup` は GitHub Actions の check runs と外部 CI (Jenkins / CircleCI 等) が status API で報告する legacy commit status の両方を集約するが、`get_check_runs` は前者しか返さないため、status API 経由の失敗を取りこぼさないよう `get_status` の `state=failure` / 各 context の `target_url` も併せて見る。`conclusion` / `state` が `failure` のものについて `details_url` (check run) / `target_url` (commit status) の末尾から `RUN_ID` / `JOB_ID` を取り (GitHub Actions の URL 形式は gh と同じ。外部 CI は自前 URL なのでログ本体は取得せず総括での言及に留める)、GitHub Actions の失敗ジョブごとにジョブログ取得ツール (現行は `get_job_logs`) を `job_id=<JOB_ID>` / `return_content=true` / **`tail_lines=500` (初期値。失敗内容は通常ログ末尾に出るため。見つからなければ値を広げる)** で呼んで対象ジョブのログのみを取得する (`details_url` に `JOB_ID` が無い旧形式では `run_id=<RUN_ID>` + `failed_only=true` + `tail_lines=500`)。全ログの無制限取得はしない (トークン上限超過を招くため。CI_FAILURE_CONTEXT は後段で 2000 文字に丸めるので末尾数百行で十分)。
+  - `CHANNEL=gh-rest`: `CHANNEL=mcp` と同じく check runs と combined commit status の両方を見る。check runs は `gh api "repos/<OWNER>/<REPO>/commits/<headRefOid>/check-runs?per_page=100&page=<N>"` を返った `check_runs` が 100 件未満になるまで取り、commit status は `gh api repos/<OWNER>/<REPO>/commits/<headRefOid>/status` で取る。`conclusion` / `state` が `failure` のものについて、`details_url` / `target_url` から `RUN_ID` / `JOB_ID` を取る (URL 形式と外部 CI の扱いは `CHANNEL=mcp` と同じ)。GitHub Actions の失敗ジョブごとに `gh api repos/<OWNER>/<REPO>/actions/jobs/<JOB_ID>/logs | tail -n 500` で対象ジョブのログの末尾だけを読む (`tail_lines=500` と同じ理由)。URL に `JOB_ID` が無い旧形式では、`gh api "repos/<OWNER>/<REPO>/actions/runs/<RUN_ID>/jobs?filter=latest&per_page=100"` で `conclusion` が `failure` のジョブの `id` を取り、同じくジョブごとにログを読む。
   - 整形 (チャネル共通): 要点を **`CI_FAILURE_CONTEXT`** として整形する: 1 失敗ごとに `<ジョブ名>: <失敗箇所抜粋 1〜数行>` を 1 ブロックとし、空行で区切って連結する。ANSI escape は除去し、全体は 2000 文字以内に丸める (超過分は `(...truncated)` で打ち切る)。本値の中に `^[A-Z_]+=` 行頭パターン (例: `ENV=production`) があれば、compose-review 側の KEY=VALUE parser を破壊しないよう先頭にスペース 1 文字をインデントして escape する。失敗ジョブが無ければ本値は組み立てず、Step 3 で行ごと省略する。
 
 ### Step 3. `compose-review` でレビュー本文を生成する (sub-agent を立てず現在コンテキストで直接呼ぶ)
@@ -182,6 +188,8 @@ Step 1 の PR 識別情報 / `CHANNEL` と `THREAD_RESOLVE_SCOPE` (省略時 `al
 
 `THREAD_RESOLVE_SCOPE=own` の場合、caller から `SELF_LOGIN` が渡されていれば一緒に渡す。
 
+`CHANNEL=gh-rest` でも呼ぶ。`resolve-pr-threads` はスレッドに触れずに「resolve を見送った」と返すので、それを Step 6 で報告する。
+
 ### Step 6. caller への報告
 
 以下を簡潔に caller へ返す:
@@ -190,7 +198,7 @@ Step 1 の PR 識別情報 / `CHANNEL` と `THREAD_RESOLVE_SCOPE` (省略時 `al
 - インライン指摘件数 / ラベル別件数内訳 (優先度順、`[must]` / `[should]` 等、件数>0 のもの)
 - **外部レビュー併用の有無** (`compose-review` の `external_review` から。`skill != "none"` なら `<skill> (fan-out: <mode> / finder <finders>/<finders_expected> / findings <findings> 件)`。**`finders` または `finders_expected` が `null` の場合は `finder …` の部分を省く** (`fanout` を返さない `code-review` 等を併用した回では、`mode` の値や自動・手動を問わず必ず `null` になるため、`null/null` と描画すると取得不能なのか 0 観点なのか判別できない)。`mode="inline"` なら「独立性は限定的」、`mode="partial"` なら「観点欠落あり」、`mode="empty"` なら「外部は対象差分なしと判定」、`verify_degraded=true` なら「外部由来の指摘は未検証」を添える。`skill == "none"` なら `未併用 (<reason>)`。フィールド欠落時は `不明 (compose-review が external_review を返さず)`、`post-pr-review` が `EXTERNAL_REVIEW` の `line_omitted` 警告を返した場合は `不明 (compose-review の external_review が不正: <警告の reason>)` と明記する。「不正」かどうかは本 skill が判断せず、この警告の有無だけで決める)。外部レビュー併用は `compose-review` の主目的なので、退化したまま黙って完了していないかを caller が確認できるよう **常に 1 行報告する**。
 - **エスカレーション判定の結果** (`compose-review` の `escalation` から 1 行。`escalate: true` なら `エスカレーション: 要 (理由 <reasons の件数> 件)`、`false` なら `エスカレーション: 不要`。フィールド欠落なら `エスカレーション判定: 不明 (compose-review が escalation を返さず)`、`post-pr-review` が `ESCALATION` の `line_omitted` 警告を返した場合は `エスカレーション判定: 不明 (compose-review の escalation が不正: <警告の reason>)` と明記する。「不正」かどうかは本 skill が判断せず、この警告の有無だけで決める)。これは「その PR を人に見てもらうべきか」の信号なので、`escalate: true` の回を caller が見落とさないよう **常に 1 行報告する** (マージをブロックする判定ではない点も含意として変えない)
-- resolve したスレッド件数 (Step 5 の戻り値)
+- resolve したスレッド件数 (Step 5 の戻り値)。`CHANNEL=gh-rest` の回は件数の代わりに「過去スレッドの resolve は見送った (gh の GraphQL が使えず GitHub MCP も無いため。resolve するには GitHub MCP を接続して再実行する)」と 1 行明記し、Step 1-2 で控えた GraphQL probe のエラー出力の要点を添える
 - **Step 2 の head SHA 照合で停止した場合は、投稿も resolve もしていないことを先頭に明記する** (レビューした head / API の現 head の両 SHA を 1 行で併記し、再実行を促す。Review URL・インライン指摘件数・resolve 件数はこの回は出さない。外部レビュー併用とエスカレーション判定の行は `compose-review` の結果としてこの回も出す)
 - `label_counts` が欠落していて `LABEL_COUNTS` を渡さなかった場合はその旨 1 行 (機械可読サマリ行が `comments[]` 集計にフォールバックしたことの申告。壊れた値を渡した回は下記の警告の転記で兼ねる)
 - **`post-pr-review` が警告 (スクリプトの `warnings[]`。`line_omitted` = 機械可読行を省略した / `fallback_to_comments` = `LABEL_COUNTS` を無視して `comments[]` 集計にした 等) を報告してきた場合は、各警告を Step 6 に 1 行ずつ転記する** (`ESCALATION` / `EXTERNAL_REVIEW` / `LABEL_COUNTS` のいずれでも同様)。特に `ESCALATION` が落ちた回は、本 skill 側の報告が `エスカレーション: 要` でも **Review body に行が無く CI のレビュアー追加が発火していない**ため、転記しないと caller が気づけない (例: `エスカレーション: 要 (理由 2 件) — ただし post-pr-review が ESCALATION を parse できず AI-REVIEW-ESCALATE 行は投稿されていない`)
@@ -201,5 +209,5 @@ Step 1 の PR 識別情報 / `CHANNEL` と `THREAD_RESOLVE_SCOPE` (省略時 `al
 - `compose-review` は **Task / Agent ツールで sub-agent として起動せず、現在のコンテキストで Skill ツール経由で直接呼ぶ** (background 化による投稿前停止を避け、手動 `/code-review` の findings をコンテキスト上で採用できるようにするため。冒頭の理由 1〜3)。
 - `compose-review` から戻っても **そこで応答を終了しない**。`compose-review` の出力は `HANDOFF_PATH` に書き出された中間成果物であり、**戻り後の次アクションは `HANDOFF_PATH` の `Read`**。そこから Step 4 (投稿) → Step 5 (resolve) → Step 6 (報告) を同一応答内で連続実行して初めて本 skill の責務が完了する (現在コンテキスト直接呼びには制御戻り境界が無く、投稿前に停止する事故が起きやすい。詳細は Step 3「戻り値の扱い」冒頭の警告)。
 - レビュー方針 (重要度ラベル等) / プロジェクト指示ファイル読み込み / `/pr-review-style-reference` の参照は `compose-review` の責務。本 skill では再実装しない。
-- GitHub API 操作は Step 1 で解決した `CHANNEL` の経路に統一し、下流 skill (`post-pr-review` / `resolve-pr-threads`) にも同じ値を転送する。gh が 403 になったことを理由に投稿や resolve を黙って skip しない — MCP チャネルが使えるならそちらで実行する (逆も同様)。
+- GitHub API 操作は Step 1 で解決した `CHANNEL` の経路に統一し、下流 skill (`post-pr-review` / `resolve-pr-threads`) にも同じ値を転送する。gh が 403 になったことを理由に投稿や resolve を黙って skip しない — MCP チャネルが使えるならそちらで実行する (逆も同様)。どちらも使えず `CHANNEL=gh-rest` になった回に見送るのは resolve だけで、見送ったことは Step 6 で必ず報告する。
 - 判定に迷ったら resolve しない / 投稿は 1 つの Review だけ、という既存 skill の安全側ルールはそのまま守る。

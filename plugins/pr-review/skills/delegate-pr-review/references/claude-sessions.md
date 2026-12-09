@@ -64,7 +64,7 @@ B の起動のしかたは 2 通りある。どちらを使うかは Phase 1 Ste
 - **B で `run-pr-review` が使えること**: B で使えなかったときは、B が `failed` を知らせてくる。
   - サブエージェント経路: B は A と同じ環境で動くので、A で `run-pr-review` が使えれば B でも使える。
   - クラウド経路: B は A と同じ環境 (environment) で起動し、対象リポジトリを checkout する。対象リポジトリに pr-review plugin が入っていなくても使えるよう、環境のセットアップスクリプトで plugin を user scope にインストールしておく (plugin README「レビューの委譲」)。
-- **A で `gh api` が GitHub の REST API を呼べること**: Review ごとの指摘コメントの一覧 (`pulls/<PR_NUMBER>/reviews/<ID>/comments`) は GitHub MCP ツールでは取れないので、`gh api` で取る (クラウドセッションでは REST は通り、GraphQL は通らないことがある)。取れなければ、どのスレッドが B の指摘かを決められないので、対応せずに報告して終える (Phase 2 Step 2-5)。それ以外の GitHub の読み取りとスレッドへの返信は、Phase 1 Step 1-3 で決めた `CHANNEL` (`gh` / `mcp`) で行う (クラウドセッションでは通常 `mcp`、gh が GraphQL も呼べるローカルでは通常 `gh`。GitHub MCP が無くてもよい)。
+- **A で `gh api` が GitHub の REST API を呼べること**: Review ごとの指摘コメントの一覧 (`pulls/<PR_NUMBER>/reviews/<ID>/comments`) は GitHub MCP ツールでは取れないので、`gh api` で取る (クラウドセッションでは REST は通り、GraphQL は通らないことがある)。取れなければ、どのスレッドが B の指摘かを決められないので、対応せずに報告して終える (Phase 2 Step 2-5)。それ以外の GitHub の読み取りとスレッドへの返信は、Phase 1 Step 1-3 で決めた `CHANNEL` (`gh` / `mcp` / `gh-rest`) で行う (クラウドセッションでは GitHub MCP があれば `mcp`、無ければ `gh-rest`。gh が GraphQL も呼べるローカルでは通常 `gh`)。A は resolve をしないので、`gh-rest` でも対応に要る操作 (Review とコメントの読み取り・返信) はすべて REST でできる。
 - **B が権限確認で止まらないこと**:
   - サブエージェント経路: A を auto モード (または bypassPermissions) で動かすのが確実。A が承認を求めるモードでも委譲はできるが、次の 2 つの条件を満たす必要がある。
     - ユーザーがその場で B の権限確認に答えられること。執筆時点のドキュメントでは、background のサブエージェントの権限確認も A のセッションに出る (出典: https://code.claude.com/docs/en/sub-agents の「Foreground subagents」「Background subagents」。2026-11 に確認)。誰も答えないと B はそこで止まり、報告も届かない。
@@ -113,7 +113,7 @@ PR ごとに次の値を会話に記録し、ターンをまたいで使う。1 
 
 - `PR`: PR URL (`https://github.com/<OWNER>/<REPO>/pull/<PR_NUMBER>`)
 - `ROUTE`: `subagent` / `cloud` (Phase 1 Step 1-1 で決めた経路)
-- `CHANNEL`: `gh` / `mcp` (Phase 1 Step 1-3 で決めた、A の GitHub アクセスのチャネル)
+- `CHANNEL`: `gh` / `mcp` / `gh-rest` (Phase 1 Step 1-3 で決めた、A の GitHub アクセスのチャネル)
 - `B_ID`: その PR 用に起動した B の ID (サブエージェント経路は agent ID、クラウド経路はセッション ID)
 - `ROUND`: 最後に B に依頼したレビューの回数 (1 始まり)
 - `MAX_REVIEW_ROUNDS` / `REVIEW_OPTIONS`: 呼び出し時の値
@@ -133,7 +133,7 @@ PR ごとに次の値を会話に記録し、ターンをまたいで使う。1 
 
    経路を決める前に、A がサブエージェントの中で本 skill を実行しているなら停止して報告する (「前提」参照)。
 2. クラウド経路では、自セッションを `get_session` で引く。permission mode が `auto` か `bypassPermissions` でなければ、B を起動せずに停止して理由を報告する。自セッションの ID を `A_SESSION_ID` として控える。B が `done` / `failed` を送る宛先になる。サブエージェント経路では行わない。
-3. `OWNER` / `REPO` / `PR_NUMBER` を確定する。`gh api repos/<OWNER>/<REPO> --jq .full_name` が成功することも確かめる。失敗したら、B を起動せずに停止して理由を報告する (B がレビューを終えても、A がその指摘を取れないため。「前提」参照)。あわせて A の `CHANNEL` を、`run-pr-review` Step 1-2 の手順で決める (Phase 2 で使う)。ただし A は Review を投稿しないので、`mcp` にする条件は、Review の作成ツールではなく、PR の Review とスレッドの読み取りツール (現行は `pull_request_read`) とスレッドへの返信ツール (現行は `add_reply_to_pull_request_comment`) がそろうこととする。決まらなければ、同じく停止して報告する。
+3. `OWNER` / `REPO` / `PR_NUMBER` を確定する。`gh api repos/<OWNER>/<REPO> --jq .full_name` が成功することも確かめる。失敗したら、B を起動せずに停止して理由を報告する (B がレビューを終えても、A がその指摘を取れないため。「前提」参照)。あわせて A の `CHANNEL` を、`run-pr-review` Step 1-2 の手順で決める (Phase 2 で使う)。ただし A は Review を投稿しないので、`mcp` にする条件は、Review の作成ツールではなく、PR の Review とスレッドの読み取りツール (現行は `pull_request_read`) とスレッドへの返信ツール (現行は `add_reply_to_pull_request_comment`) がそろうこととする。直前の REST の確認が通っていれば、`gh` / `mcp` にならなくても `gh-rest` に決まる。
 4. 同じ PR の B が既にいれば、新しく起動しない (同じ PR に B が複数いると、Review が重複するため)。
    - この会話に、その PR の委譲の状態が記録されている → 記録した `ROUTE` で、上から順に当てはまるものを 1 つ行う (Step 1-1 で決めた経路より記録を優先する)。
      - クラウド経路で、`get_session` で B を 1 回引き、B がアーカイブ済み (Phase 2 Step 6 で用済みとしてアーカイブした場合を含む) → 委譲の状態を破棄して、この Phase 1 を Step 2 から行う (新しい B を起動する)。
@@ -312,9 +312,9 @@ B が失敗したか、異常終了した可能性がある。自動では再試
 
 この Step 2 のどこで対応をやめて終える場合も (2-1 の確認に通らない / 2-2 の対応済みの ID / 2-5 で指摘を取れない等)、クラウド経路では B をアーカイブせず、B が残っていることを報告に含める (やり直しに同じ B を使うため)。
 
-1. `review=` の ID がこの PR の Review であることを確かめる。PR の Review の一覧を全ページ取り、その ID を探す (`CHANNEL=mcp`: GitHub MCP の PR 読み取りツール (現行は `pull_request_read`) を method=`get_reviews` で呼ぶ。`CHANNEL=gh`: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews --jq '.[] | {id, login: .user.login, commit_id, body}'`)。次をすべて満たさなければ対応せず、ユーザーに報告して終える。
+1. `review=` の ID がこの PR の Review であることを確かめる。PR の Review の一覧を全ページ取り、その ID を探す (`CHANNEL=mcp`: GitHub MCP の PR 読み取りツール (現行は `pull_request_read`) を method=`get_reviews` で呼ぶ。`CHANNEL=gh` / `gh-rest`: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews --jq '.[] | {id, login: .user.login, commit_id, body}'`)。次をすべて満たさなければ対応せず、ユーザーに報告して終える。
    - その ID の Review がこの PR にある
-   - author が A と同じアカウント (`CHANNEL=mcp`: GitHub MCP の認証ユーザー取得ツール (現行は `get_me`) が返す `login`。`CHANNEL=gh`: `gh api user --jq .login`)
+   - author が A と同じアカウント (`CHANNEL=mcp`: GitHub MCP の認証ユーザー取得ツール (現行は `get_me`) が返す `login`。`CHANNEL=gh` / `gh-rest`: `gh api user --jq .login`)
    - 本文冒頭に AI 自動投稿マーカーと `AI-REVIEW-RESULT` 行がある
 2. その ID が対応済みなら、対応せずに、対応済みの Review の ID が届いた旨をユーザーに報告して終える (再レビューを頼んだのに新しい Review が無い、という状態を黙って見逃さないため)。そうでなければ、この時点で対応済みとして、`done` の round とともに記録する。ただし、この Step 2 の中で対応をやめて終える場合 (2-5 で指摘を取れない等) は、この記録を外し、`ACTIVE` を偽にしてから報告する (記録を外さないと、`start` で同じラウンドをやり直しても B は同じ ID を返し、ここで対応済みとして止まるため)。Step 3 以降 (ユーザーの判断待ちを含む) に進んだあとは、記録を外さない。
 3. 機械可読行は、本文冒頭の AI 自動投稿マーカーから最初の `---` までの範囲だけで探す (`post-pr-review` の `references/machine-readable-lines.md` の規則。総括本文に引用されたフォーマット例を拾わないため)。
@@ -322,7 +322,7 @@ B が失敗したか、異常終了した可能性がある。自動では再試
    - `AI-REVIEW-ESCALATE: escalate=1` があれば、人のレビューが必要と判定された PR なので、最後の報告で目立つように伝える。
    - `AI-REVIEW-EXTERNAL` 行が縮退を示している (`skill=none` / `mode=inline|partial|empty` / `verify_degraded=true`) なら、B の外部レビューが縮退していたことを最後の報告に含める (サブエージェント経路で、ネスト上限が実際には 1 だった場合等)。
 4. Review の `commit_id` が PR の現在の head と違う場合 (B のレビュー中に A が push した等) は、指摘の行番号がずれている可能性を前提に読む。
-5. `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews/<ID>/comments --jq '.[] | {id, in_reply_to_id}'` で、その Review に属するコメントを 1 件 1 行で取る (`--jq` を付けずに `--paginate` すると、ページごとの JSON 配列が連結されて 1 つの JSON として読めない)。`in_reply_to_id` が無いものがその Review の指摘で、その `id` がスレッドの先頭コメントの ID になる。この ID を対応済みの Review とともに記録する (トリガー節で、遅れて届いた webhook を見送るのに使う)。取れなければ、どのスレッドが B の指摘かを決められないので、対応せずにユーザーに報告して終える (「前提」参照)。次に PR のスレッドの一覧を全ページ取り (`CHANNEL=mcp`: PR 読み取りツールを method=`get_review_comments` で呼ぶ。`CHANNEL=gh`: `resolve-pr-threads` Step 1 の CHANNEL=gh の GraphQL で、各コメントの `databaseId` も取る)、先頭コメントの ID (`CHANNEL=mcp` は `html_url` 末尾の `#discussion_r<ID>`、`CHANNEL=gh` は `databaseId`) がその指摘の ID と一致するスレッドを対象にする。そのうち、resolve 済みのものと、A の返信 (Step 5 の `<!-- delegate-pr-review:reply -->` を含むコメント) が既にあるものは除く。
+5. `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews/<ID>/comments --jq '.[] | {id, in_reply_to_id}'` で、その Review に属するコメントを 1 件 1 行で取る (`--jq` を付けずに `--paginate` すると、ページごとの JSON 配列が連結されて 1 つの JSON として読めない)。`in_reply_to_id` が無いものがその Review の指摘で、その `id` がスレッドの先頭コメントの ID になる。この ID を対応済みの Review とともに記録する (トリガー節で、遅れて届いた webhook を見送るのに使う)。取れなければ、どのスレッドが B の指摘かを決められないので、対応せずにユーザーに報告して終える (「前提」参照)。次に PR のスレッドの一覧を全ページ取り (`CHANNEL=mcp`: PR 読み取りツールを method=`get_review_comments` で呼ぶ。`CHANNEL=gh`: `resolve-pr-threads` Step 1 の CHANNEL=gh の GraphQL で、各コメントの `databaseId` も取る。`CHANNEL=gh-rest`: `run-pr-review` Step 2 の「既存レビュー / コメント」の `CHANNEL=gh-rest` と同じ REST の一覧と、スレッドへのまとめ方)、先頭コメントの ID (`CHANNEL=mcp` は `html_url` 末尾の `#discussion_r<ID>`、`CHANNEL=gh` は `databaseId`、`CHANNEL=gh-rest` は先頭コメントの `id`) がその指摘の ID と一致するスレッドを対象にする。そのうち、resolve 済みのものと、A の返信 (Step 5 の `<!-- delegate-pr-review:reply -->` を含むコメント) が既にあるものは除く。`CHANNEL=gh-rest` では resolve 済みかが分からないので、resolve 済みの除外はしない (B が投稿したばかりの指摘なので、通常は未 resolve)。
 6. `AI-REVIEW-RESULT` の件数の合計が、5 で取った指摘の件数より多ければ、インラインに出ていない指摘がある (`MAX_INLINE_COMMENTS` で省略された等)。その内容は GitHub 上に無いので、件数の差を最後の報告に含める。
 
 ### Step 3〜5. 指摘への対応
@@ -337,7 +337,7 @@ B が失敗したか、異常終了した可能性がある。自動では再試
   - 返信だけにした指摘と、その理由
   - ユーザーの判断待ちの指摘
   - 返信に失敗したスレッド (Step 5)
-  - 修正したが未 resolve のスレッドの件数 (最終ラウンドの修正は再レビューも A の resolve も無いので、未 resolve のまま残る。会話の resolve を必須にしているリポジトリでは、人が確認して resolve するか、再レビューを依頼するまでマージできない)
+  - 修正したが未 resolve のスレッドの件数 (最終ラウンドの修正は再レビューも A の resolve も無いので、未 resolve のまま残る。会話の resolve を必須にしているリポジトリでは、人が確認して resolve するか、再レビューを依頼するまでマージできない)。`CHANNEL` が `gh-rest` なら、B も同じ環境で動くので再レビューでも resolve は見送られ、前のラウンドで修正したスレッドも未 resolve のまま残る。その旨も添える
   - エスカレーション判定 (`escalate=1` だった場合) と、インラインに出ていない指摘の件数 (Step 2-6 で差があった場合)
   - B のモデルと effort。クラウド経路は、アーカイブの前に引いた `get_session` の結果のモデル / effort (「経路」の表) を書く。effort が `REVIEW_EFFORT` と違えば、その旨も書く。effort が返っていなければ `不明` と書き、違うとは書かない。サブエージェント経路は、Agent ツールに渡した `model` / `effort` を書く。`model` は別名なので、実際にどの版で動いたかは分からないと添える (`REVIEW_MODEL` に合う別名が無く `opus` を渡した場合や、引数が無くて省いた場合はその旨も)
   - B の外部レビューが縮退していた場合はその旨 (Phase 1 Step 1-1 でネスト上限が 1 なのにサブエージェント経路にした場合と、Step 2-3 で縮退を見つけた場合)
