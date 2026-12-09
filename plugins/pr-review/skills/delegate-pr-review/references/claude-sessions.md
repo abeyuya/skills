@@ -312,7 +312,7 @@ B が失敗したか、異常終了した可能性がある。自動では再試
 
 この Step 2 のどこで対応をやめて終える場合も (2-1 の確認に通らない / 2-2 の対応済みの ID / 2-5 で指摘を取れない等)、クラウド経路では B をアーカイブせず、B が残っていることを報告に含める (やり直しに同じ B を使うため)。
 
-1. `review=` の ID がこの PR の Review であることを確かめる。PR の Review の一覧を全ページ取り、その ID を探す (`CHANNEL=mcp`: GitHub MCP の PR 読み取りツール (現行は `pull_request_read`) を method=`get_reviews` で呼ぶ。`CHANNEL=gh` / `gh-rest`: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews --jq '.[] | {id, login: .user.login, commit_id, body}'`。`--paginate` が途中のページで黙って止まる環境 (Claude Code のクラウドセッション等) では、チャネルによらず `--paginate` の代わりに `?per_page=100&page=<N>` を、返った件数が 100 未満になるまで回す (5 の Review のコメントの一覧も同じ)。次をすべて満たさなければ対応せず、ユーザーに報告して終える。
+1. `review=` の ID がこの PR の Review であることを確かめる。PR の Review の一覧を全ページ取り、その ID を探す (`CHANNEL=mcp`: GitHub MCP の PR 読み取りツール (現行は `pull_request_read`) を method=`get_reviews` で呼ぶ。`CHANNEL=gh`: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews --jq '.[] | {id, login: .user.login, commit_id, body}'`。`CHANNEL=gh-rest`: 同じ一覧を `--paginate` ではなく `?per_page=100&page=<N>` で、返った件数が 100 未満になるまで取る。5 の Review のコメントの一覧も、`gh-rest` では同じく `per_page` / `page` で回す)。次をすべて満たさなければ対応せず、ユーザーに報告して終える。
    - その ID の Review がこの PR にある
    - author が A と同じアカウント (`CHANNEL=mcp`: GitHub MCP の認証ユーザー取得ツール (現行は `get_me`) が返す `login`。`CHANNEL=gh` / `gh-rest`: `gh api user --jq .login`)
    - 本文冒頭に AI 自動投稿マーカーと `AI-REVIEW-RESULT` 行がある

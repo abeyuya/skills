@@ -194,7 +194,7 @@ SKILL.md に書いた GitHub MCP のツール名 (`pull_request_read` など)・
 
 - 公開ドキュメントが無く、エラー応答の中でしか案内されていない (Claude Code のプロキシ固有で、仕様が予告なく変わりうる)。
 - `ccr/review_threads` の返り値はスレッドごとの `resolved` / `outdated` / `path` / `line` / `comment_ids` だけで、スレッドの node ID・コメントの author・本文を含まない。`resolve-pr-threads` の判定 (`THREAD_RESOLVE_SCOPE=own` の author 判定、指摘内容と現在のコードの突き合わせ) に使うには REST でコメントを引き直して突き合わせる必要があり、resolve もコメント ID 起点の別手順になる。gh / MCP と並ぶ resolve の 3 本目の手順を、仕様の保証が無いまま抱えることになる。
-- resolve は過去の指摘を畳む後片付けで、見送ってもレビューの投稿は止まらない。見送ったことは報告に出るので、MCP を接続して再実行するか、人が resolve すればよい。
+- resolve は過去の指摘を畳む後片付けで、見送ってもレビューの投稿は止まらない。見送ったことは報告に出るので、MCP を接続して `resolve-pr-threads` を単独で実行するか、人が resolve すればよい (`run-pr-review` ごと再実行すると Review が重複する)。
 
 例外は `distill-pr-reviews`: 収集ロジックが bash スクリプト (`scripts/collect-signals.sh`) にあり、bash からは MCP ツールを呼べないため **gh チャネル専用** (gh が使えない環境では実行できない)。PR 一覧 (`gh pr list`) と PR 詳細の取得が GraphQL なので、gh の REST だけが通るクラウドセッションでも実行できない。
 

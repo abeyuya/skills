@@ -194,6 +194,6 @@ resolve が失敗した場合は **再試行せず次のスレッドへ進む** 
 別枠で参考表示する項目 (4 件種別の合計には含めない):
 
 - CHANNEL=mcp で返信か resolve のツールが無く、Step 1 で何もせずに終えた場合はその旨 (どのツールが無かったか)。この回は 4 件種別がすべて 0 になるので、resolve 対象が無かった回と区別できるよう必ず書く
-- CHANNEL=gh-rest で Step 0 で何もせずに終えた場合はその旨 (「gh の GraphQL が使えず GitHub MCP も無いため、過去スレッドの resolve を見送った。resolve するには GitHub MCP を接続して再実行する」)。上の項目と同じく 4 件種別はすべて 0 になるので、必ず書く
+- CHANNEL=gh-rest で Step 0 で何もせずに終えた場合はその旨 (「gh の GraphQL が使えず GitHub MCP も無いため、過去スレッドの resolve を見送った。resolve するには GitHub MCP を接続して本 skill を単独で実行するか、人が resolve する」)。上の項目と同じく 4 件種別はすべて 0 になるので、必ず書く
 - 既に `isResolved=true` で対象外だったスレッド件数 (触っていない)
 - `THREAD_RESOLVE_SCOPE=own` で `SELF_LOGIN` 推定が困難で skill 自体を skip した場合は、その旨を明示する。
