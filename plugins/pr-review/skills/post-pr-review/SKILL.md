@@ -1,6 +1,6 @@
 ---
 name: post-pr-review
-description: 'PR レビュー結果を1つの Review として GitHub に投稿する。複数のインライン指摘や総括コメントを含むレビューを投稿する場合は必ずこの skill を使うこと。`gh pr comment` / `gh pr review` / MCP の個別コメント投稿ツールを使った個別投稿は禁止。gh CLI / GitHub MCP ツールのどちらのチャネル (`CHANNEL=gh|mcp`) でも投稿できる。Review body には AI 自動投稿マーカーと、CI が required status check で機械判定するための機械可読サマリ行 (`AI-REVIEW-RESULT` 行、指摘 0 件でも必ず出力) を自動で付与する。ラベル別件数は任意入力 `LABEL_COUNTS` があればそれを正典とし、無ければ `comments[]` の先頭ラベルから集計する。'
+description: 'PR レビュー結果を1つの Review として GitHub に投稿する。複数のインライン指摘や総括コメントを含むレビューを投稿する場合は必ずこの skill を使うこと。`gh pr comment` / `gh pr review` / MCP の個別コメント投稿ツールを使った個別投稿は禁止。gh CLI / GitHub MCP ツールのどちらのチャネル (`CHANNEL=gh|mcp`) でも、gh の REST だけが使える環境 (`CHANNEL=gh-rest`) でも投稿できる。Review body には AI 自動投稿マーカーと、CI が required status check で機械判定するための機械可読サマリ行 (`AI-REVIEW-RESULT` 行、指摘 0 件でも必ず出力) を自動で付与する。ラベル別件数は任意入力 `LABEL_COUNTS` があればそれを正典とし、無ければ `comments[]` の先頭ラベルから集計する。'
 ---
 
 # post-pr-review skill
@@ -10,7 +10,7 @@ PR レビュー結果を **「1つの Review」として投稿** する手順を
 
 ## 守ること
 
-- レビュー結果は **必ず「1 つの Review」** として投稿する (`CHANNEL=gh` は 1 回の API コール、`CHANNEL=mcp` は pending review を組み立ててから 1 度に submit。いずれも GitHub 上では 1 つの Review オブジェクトになり、散らばった個別コメントにはならない)。
+- レビュー結果は **必ず「1 つの Review」** として投稿する (`CHANNEL=gh` / `gh-rest` は 1 回の API コール、`CHANNEL=mcp` は pending review を組み立ててから 1 度に submit。いずれも GitHub 上では 1 つの Review オブジェクトになり、散らばった個別コメントにはならない)。
 - Review を介さずに、コメントをその場で 1 件ずつ公開するツールは **使わない** (`gh pr comment`、PR / Issue へのコメント投稿ツール、PR に単独のインラインコメントを付けるツール。執筆時点の名前の例: GitHub MCP の `add_issue_comment`、claude-code-action の `create_inline_comment`。名前が変わっても同じ目的のツールは使わない)。手順 2-b で pending review にコメントを足すツールは、submit した Review の一部になるのでこれに当たらない。
 - `event` は **常に `COMMENT`**。`APPROVE` / `REQUEST_CHANGES` は使わない (Bot がマージブロックや承認権を持つことを避けるため)。
 - インラインコメントの本文フォーマット (重要度ラベル等) は **caller のレビュー方針に従う**。本 skill は手続きのみを担い、レビュー文面の規約は規定しない。
@@ -29,7 +29,7 @@ PR レビュー結果を **「1つの Review」として投稿** する手順を
 
 ### GitHub アクセスチャネル (任意)
 
-- `CHANNEL`: `gh` または `mcp`。投稿に使う経路。caller (`run-pr-review` Step 1) が解決済みならその値を渡す。**未指定なら `run-pr-review` Step 1-2 と同じ手順で自力解決する** (gh probe (REST と GraphQL の両方が通れば gh) → MCP ツールの有無 → どちらも不可ならエラー停止。解決手順は `run-pr-review` Step 1-2 を正典とする)。gh と MCP は対等な正規チャネル。本 skill の gh 経路は REST (`gh api .../reviews`) だけで投稿できるが、自力解決は正典どおり GraphQL probe も条件にする。gh の REST しか通らない環境 (Claude Code のクラウドセッション等) で MCP も無いときは、caller が `CHANNEL=gh` を明示して渡せば REST で投稿できる (渡された値はそのまま使う)。
+- `CHANNEL`: `gh` / `mcp` / `gh-rest`。投稿に使う経路。caller (`run-pr-review` Step 1) が解決済みならその値を渡す。**未指定なら `run-pr-review` Step 1-2 と同じ手順で自力解決する** (gh probe (REST と GraphQL の両方が通れば gh) → MCP ツールの有無 → REST は通り GraphQL が `GitHub GraphQL is not available` の 403 なら gh-rest → どれにも当たらなければエラー停止。解決手順は `run-pr-review` Step 1-2 を正典とする)。gh と MCP は対等な正規チャネル。本 skill の投稿は REST (`gh api .../reviews`) だけで完結するので、`gh-rest` でも `gh` と同じ手順 2-a で投稿する (Claude Code のクラウドセッションで MCP が無いときがこれに当たる)。
 
 ### Payload スキーマ
 
@@ -131,7 +131,7 @@ caller (人 / 外部システム) は Payload を渡すだけで、投稿の実�
 
 ### 0. CHANNEL を確定する
 
-caller から `CHANNEL` が渡されていればそれを使う。未指定なら「GitHub アクセスチャネル (任意)」の解決手順で `gh` / `mcp` を確定する。どちらも使えなければ投稿せずエラーを caller に報告して停止する。
+caller から `CHANNEL` が渡されていればそれを使う。未指定なら「GitHub アクセスチャネル (任意)」の解決手順で `gh` / `mcp` / `gh-rest` を確定する。どれも使えなければ投稿せずエラーを caller に報告して停止する。
 
 ### 1. `scripts/build-review-payload.sh` で最終 Payload を組み立てる
 
@@ -181,7 +181,7 @@ caller から `CHANNEL` が渡されていればそれを使う。未指定な�
 
 `<OWNER>` / `<REPO>` / `<PR_NUMBER>` は caller から渡された値で置き換える。
 
-#### 2-a. `CHANNEL=gh` — `gh api` を 1 回だけ実行する
+#### 2-a. `CHANNEL=gh` / `CHANNEL=gh-rest` — `gh api` を 1 回だけ実行する
 
 手順 1 の報告 JSON の `payload_path` をそのまま `--input` に渡し、1 回の API コールで投稿する:
 

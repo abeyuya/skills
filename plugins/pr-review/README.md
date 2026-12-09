@@ -7,8 +7,8 @@ PR レビューを **1 つの Review として投稿** し、過去スレッド�
 - `skills/run-pr-review`: PR レビュー一式 (PR 取得 → `compose-review` でレビュー本文生成 → 投稿 → 過去スレッド resolve) を 1 コマンドで実行する thin orchestrator skill。caller はこれを呼ぶだけで済む。
 - `skills/compose-review`: PR 差分 or ローカルブランチ差分に対してレビュー本文 (`body` / `event` / `comments[]`) を生成する skill。`/pr-review-style-reference` とプロジェクト指示ファイルを読み込んでレビュー方針を決め、`post-pr-review` のスキーマに揃った JSON を **`HANDOFF_PATH` (caller が渡す書き出し先パス。省略時は `/tmp/compose-review-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json`。ランダムサフィックスは同一秒の再呼び出しでの衝突回避用) にファイル書き出し**し、最終メッセージでは **「そのファイルを `Read` して続行せよ」という継続指示** を返す (caller はそのファイルを `Read` して JSON を使う)。自己完結 JSON を最終メッセージに出さないのは、それが「タスク完了」シグナルに見え、caller (orchestrator) が投稿 step を実行する前にターンを終了する停止バグを誘発するため。書き出す JSON には `body` / `event` / `comments[]` に加え、機械可読サマリ行の正典値になる `label_counts` (ラベル別件数。`MAX_INLINE_COMMENTS` で省略した指摘も含む) を含める。指摘は自前レビューを必ず行い、加えて外部レビュースキル (優先順: `code-review` (Claude Code 組み込み) → `scan-diff-findings` (本 plugin 同梱) → ホスト標準レビュースキル例 Codex `/review` → 無し) を 1 つ併用して指摘をマージする (通常は常に併用。1 つも使えなかったときだけ自前単独で、その場合は理由を総括 `body` に 1 文開示する)。`run-pr-review` / `run-local-review` のいずれからも現在コンテキストで直接 (Skill ツール経由) 呼ばれる。
 - `skills/scan-diff-findings`: 差分 (ref range / ブランチ / staged / worktree) を対象に **観点別 finder の fan-out → 各 finding の adversarial verify → マージ** を行い、`path` / `line` / 要約 / 重大度 (`high` / `medium` / `low`) に正規化した findings JSON を `FINDINGS_PATH` にファイル書き出しする read-only レビュースキル。`compose-review` Step 5-2 が併用する外部レビュースキルの 1 つで、Claude Code 組み込みの `code-review` が `disable-model-invocation` によりモデルから呼べない環境でも外部レビュー併用を成立させるために用意している (後述「外部レビュースキルの併用」)。Agent ツールが使えない環境では観点リストを現在コンテキストで逐次自己適用するフォールバックを持つ。ファイル編集 / GitHub 投稿 / working tree を変える git 操作は行わない。
-- `skills/post-pr-review`: レビュー本文 + インラインコメント群を 1 つの GitHub Review として投稿する。投稿経路は 2 チャネル対応 (`CHANNEL=gh`: `gh api .../reviews` の 1 コール / `CHANNEL=mcp`: GitHub MCP ツールで pending review を組み立てて submit。詳細は後述「GitHub アクセスチャネル」)。Review body には AI 自動投稿マーカーと **機械可読サマリ行** (`<!-- AI-REVIEW-RESULT: must=0 should=1 ... -->`) を自動で付与する (後述「機械可読サマリ行 (CI からの機械判定)」)。マーカー / 機械可読行の付与と件数集計は `scripts/build-review-payload.sh` (bash + jq) が機械的に行い、モデルは手で数えない (回帰テスト: `bash plugins/pr-review/skills/post-pr-review/scripts/test-build-review-payload.sh`)。
-- `skills/resolve-pr-threads`: 過去のレビュースレッドのうち修正済みのものだけを `resolveReviewThread` で resolve する。`THREAD_RESOLVE_SCOPE` (`all` / `own` / `none`) で範囲を制御。
+- `skills/post-pr-review`: レビュー本文 + インラインコメント群を 1 つの GitHub Review として投稿する。投稿経路は 3 チャネル対応 (`CHANNEL=gh` / `gh-rest`: `gh api .../reviews` の 1 コール / `CHANNEL=mcp`: GitHub MCP ツールで pending review を組み立てて submit。詳細は後述「GitHub アクセスチャネル」)。Review body には AI 自動投稿マーカーと **機械可読サマリ行** (`<!-- AI-REVIEW-RESULT: must=0 should=1 ... -->`) を自動で付与する (後述「機械可読サマリ行 (CI からの機械判定)」)。マーカー / 機械可読行の付与と件数集計は `scripts/build-review-payload.sh` (bash + jq) が機械的に行い、モデルは手で数えない (回帰テスト: `bash plugins/pr-review/skills/post-pr-review/scripts/test-build-review-payload.sh`)。
+- `skills/resolve-pr-threads`: 過去のレビュースレッドのうち修正済みのものだけを `resolveReviewThread` で resolve する。`THREAD_RESOLVE_SCOPE` (`all` / `own` / `none`) で範囲を制御。gh の REST だけが使える環境 (`CHANNEL=gh-rest`) では resolve を見送り、見送ったことを報告する。
 - `skills/run-local-review`: 現在のローカルブランチを対象に PR 作成前の AI レビューを行い、結果を **チャット + markdown ファイル** に出力する thin orchestrator skill (GitHub 投稿は行わない)。レビュー本文生成は `compose-review` に委譲する点で `run-pr-review` と対称で、両者とも sub-agent を立てず現在コンテキストで `compose-review` を直接呼ぶ。
 - `skills/distill-pr-reviews`: 期間内 merged PR のレビューコメント (AI 自動投稿 + 人間レビュー両方) を集約し、REVIEW.md に追記する価値のある指摘候補を `proposals.md` として出力する skill。一般的なレビュー観点 (レビュアーが REVIEW.md なしでも指摘するもの) は重要度を下げ (出典から固有の文脈を読み取れなければ採用候補にせず、`[汎用観点]` 付きの保留 / 棄却に降格する)、プロジェクト固有の観点 (ドメインの不変条件 / モジュール境界 / 社内 API の落とし穴 / 命名・用語の規約等) を重点的に抽出する。バグ修正PR (fix型title / bugラベル / revert 等で検知) の修正diffも抽出源にし、コメントの付かない hotfix からも再発防止のレビュー観点を抽出する (`MAX_BUGFIX_DIFFS` で diff 取得上限を制御)。信号収集はスクリプト、最終的な採否分類 (`accept` / `hold` / `reject`) とクラスタリングと配置先決定は AI が行う。各候補には **配置先 REVIEW.md** (root / `apps/web/REVIEW.md` 等のディレクトリ別) を付けて振り分け、配置先ごとにそのまま追記できる断片 (`review-md/<dir>/REVIEW.md`) も出力する (既存 REVIEW.md の配置に寄せるため default branch の tree を 1 コール取得する。**中身は読まない**)。read-only で REVIEW.md 編集 / PR 作成は行わない。**収集スクリプトが `gh` CLI に依存するため gh チャネル専用** (gh が使えない環境では動かない。後述「GitHub アクセスチャネル」参照)。
 - `skills/delegate-pr-review`: 作成済み PR を **実装履歴を渡さないレビュー役に委譲** し、元の会話で指摘の検討・修正・push・返信まで行う skill。Codex は新規コンテキストの subagent の結果を待ち、Claude はネスト起動が使える環境ではサブエージェント、クラウドでは別セッションから完了通知を受ける (後述「レビューの委譲」)。
@@ -107,7 +107,7 @@ apps/api/REVIEW.md              # apps/api/ 配下
 
 ## `post-pr-review` を他から呼ぶ場合
 
-`skills/post-pr-review` は **「レビュー本文を受け取って GitHub Review として 1 つの Review として投稿する」専用の投稿 skill** として、`run-pr-review` 経由だけでなく外部 skill / 外部ワークフロー / 人手起動からも直接呼べる設計になっている (投稿経路は `CHANNEL=gh|mcp` の 2 チャネル対応。前述「GitHub アクセスチャネル」参照)。「レビューを書く」フェーズと「レビューを投稿する」フェーズを分離したい場合、書く側 (別 skill / 別エージェント / 人) が下記 Payload を生成して post-pr-review に流し込めばよい。
+`skills/post-pr-review` は **「レビュー本文を受け取って GitHub Review として 1 つの Review として投稿する」専用の投稿 skill** として、`run-pr-review` 経由だけでなく外部 skill / 外部ワークフロー / 人手起動からも直接呼べる設計になっている (投稿経路は `CHANNEL=gh|mcp|gh-rest` の 3 チャネル対応。後述「GitHub アクセスチャネル」参照)。「レビューを書く」フェーズと「レビューを投稿する」フェーズを分離したい場合、書く側 (別 skill / 別エージェント / 人) が下記 Payload を生成して post-pr-review に流し込めばよい。
 
 Payload (caller が渡す JSON 相当) の概要:
 
@@ -160,28 +160,41 @@ Payload (caller が渡す JSON 相当) の概要:
 - `[question]` 質問。実装者の意図確認のみで修正要求ではない。
 - `[pre_existing]` 本 PR で導入されたものではない既存バグ。マージ判断には影響させない。
 
-## GitHub アクセスチャネル (gh / GitHub MCP)
+## GitHub アクセスチャネル (gh / GitHub MCP / gh の REST のみ)
 
-GitHub API 操作 (PR メタ取得 / CI ログ / reviewThreads / Review 投稿 / スレッド resolve) は実行環境によって使える経路が異なるため、`run-pr-review` は実行時にチャネルを検出して選ぶ (`CHANNEL=gh|mcp`)。gh と GitHub MCP ツールは**対等な正規チャネル**であり、どちらか一方への決め打ちはしない:
+GitHub API 操作 (PR メタ取得 / CI ログ / reviewThreads / Review 投稿 / スレッド resolve) は実行環境によって使える経路が異なるため、`run-pr-review` は実行時にチャネルを検出して選ぶ (`CHANNEL=gh|mcp|gh-rest`)。gh と GitHub MCP ツールは**対等な正規チャネル**であり、どちらか一方への決め打ちはしない。どちらも使えず gh の REST だけが通る環境では、resolve を除いて REST で進める縮退チャネル `gh-rest` を使う:
 
 | 環境 | gh (REST) | gh (GraphQL) | GitHub MCP ツール | 選ばれる `CHANNEL` |
 |---|---|---|---|---|
 | GitHub Actions (claude-code-action) | ✅ (`github_token` で動く) | ✅ | ❌ 通常無い | `gh` |
 | ローカル Claude Code | ✅ (`gh auth login` 済みなら) | ✅ (同左) | △ 接続していれば有る | `gh` (gh が使えず MCP を接続していれば `mcp`) |
-| Claude Code のクラウドセッション (web / remote) | ✅ (プロキシ経由で届く) | ❌ HTTP 403 (`GitHub GraphQL is not available from Claude Code sessions`) | ✅ | `mcp` |
+| Claude Code のクラウドセッション (web / remote) | ✅ (プロキシ経由で届く) | ❌ HTTP 403 (`GitHub GraphQL is not available from Claude Code sessions`) | △ 接続していれば有る | `mcp` (MCP が無ければ `gh-rest`) |
 
 クラウドセッションでは、gh の REST も GitHub MCP も **セッションに追加したリポジトリにしか届かない**。追加していないリポジトリの PR には gh でも MCP でも届かず、チャネル解決か後続 step のどこかで失敗するので、先にそのリポジトリをセッションに追加する。
 
-gh チャネルは REST (`gh api repos/...` / Review 投稿 / CI ログ) と GraphQL (`gh pr view` / reviewThreads の取得 / スレッドへの reply・resolve) の両方を使う。クラウドセッションのように REST だけが通る環境で gh を選ぶと、reviewThreads の取得や resolve が途中で失敗する。そのため gh を選ぶ条件は「REST と GraphQL の両方が通ること」にしている。ただし `post-pr-review` の gh 経路は REST だけで投稿できるので、MCP の無いクラウドセッションで `post-pr-review` を単独で使うときは、caller が `CHANNEL=gh` を明示して渡せばよい (GraphQL で reply / resolve する `resolve-pr-threads` には当てはまらない)。
+gh チャネルは REST (`gh api repos/...` / Review 投稿 / CI ログ) と GraphQL (`gh pr view` / reviewThreads の取得 / スレッドへの reply・resolve) の両方を使う。クラウドセッションのように REST だけが通る環境で gh を選ぶと、reviewThreads の取得や resolve が途中で失敗する。そのため gh を選ぶ条件は「REST と GraphQL の両方が通ること」にしている。
 
-チャネル解決手順は `run-pr-review` Step 1-2 を正典とし (gh の REST probe `gh api repos/<OWNER>/<REPO>` と GraphQL probe `gh api graphql` (repository 起点の最小クエリ) が両方とも成功すれば `gh` → そうでなければ MCP ツールの有無 → どちらも不可ならエラー)、`run-pr-review` が 1 回だけ解決して `post-pr-review` / `resolve-pr-threads` へ `CHANNEL` として転送する。各 skill を単独で呼ぶ場合は skill 側が `run-pr-review` Step 1-2 と同じ手順で自力解決する (手順の全文は各 skill には再掲せず正典を参照)。
+REST だけが通り MCP も無いときは `gh-rest` を選ぶ。GraphQL を使っていた箇所は次の REST に置き換える (手順の正典は `run-pr-review` Step 2):
+
+| 用途 | `gh` (GraphQL) | `gh-rest` (REST) |
+|---|---|---|
+| PR メタ (title / body / head・base) | `gh pr view --json` | `gh api repos/{o}/{r}/pulls/{n}` |
+| 既存スレッド (重複指摘の抑制用) | `reviewThreads` | `gh api repos/{o}/{r}/pulls/{n}/comments` を `in_reply_to_id` でスレッドにまとめる |
+| CI 状態とログ | `statusCheckRollup` / `gh run view --log` | `commits/{sha}/check-runs` + `commits/{sha}/status` / `actions/jobs/{job_id}/logs` |
+| Review 投稿 | (もともと REST) | `gh` と同じ `POST .../pulls/{n}/reviews` |
+| 過去スレッドへの返信と resolve | `addPullRequestReviewThreadReply` / `resolveReviewThread` | **見送る** (REST に resolve が無い。返信だけ残すと「resolve します」と書いたスレッドが畳まれずに残るので、返信もしない) |
+
+`gh-rest` で見送るのは resolve だけで、レビューの投稿までは行い、見送ったことを `run-pr-review` の報告に明記する。MCP があれば MCP を優先する。
+
+チャネル解決手順は `run-pr-review` Step 1-2 を正典とし (gh の REST probe `gh api repos/<OWNER>/<REPO>` と GraphQL probe `gh api graphql` (repository 起点の最小クエリ) が両方とも成功すれば `gh` → そうでなければ MCP ツールの有無 → REST probe が成功し GraphQL probe が `GitHub GraphQL is not available` の 403 で失敗していれば `gh-rest` → どれにも当たらなければエラー)、`run-pr-review` が 1 回だけ解決して `post-pr-review` / `resolve-pr-threads` へ `CHANNEL` として転送する。各 skill を単独で呼ぶ場合は skill 側が `run-pr-review` Step 1-2 と同じ手順で自力解決する (手順の全文は各 skill には再掲せず正典を参照)。
 
 SKILL.md に書いた GitHub MCP のツール名 (`pull_request_read` など)・method・引数名は、GitHub 公式 MCP サーバー (github-mcp-server) の執筆時点の名前を例として書いたもの。ツールの完全な名前の接頭辞 (`mcp__<サーバーの登録名>__`) は MCP の接続のしかたで、ツール名や引数はサーバーのバージョンで変わるため、SKILL.md の手順には接頭辞を書かず、実行時にセッションのツールの schema で確かめさせている (正典は `run-pr-review` Step 1-2「MCP ツール名の扱い」)。名前が変わっても skill の修正を待たずに動き、「GitHub に書き込まない」等の禁止も名前の一覧ではなく目的で決まる。
 
-クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`GET /repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` / `POST /repos/{owner}/{repo}/pulls/{n}/ccr/comments/{comment_id}/resolve` 等) を案内する。本 plugin はこれを gh の REST 経路として採用せず、MCP を使う。理由は次の 2 つ:
+クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`GET /repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` / `POST /repos/{owner}/{repo}/pulls/{n}/ccr/comments/{comment_id}/resolve` 等) を案内する。本 plugin は `gh-rest` でもこれを使わず、resolve を見送る (resolve したいときは MCP を使う)。理由は次の 3 つ:
 
 - 公開ドキュメントが無く、エラー応答の中でしか案内されていない (Claude Code のプロキシ固有で、仕様が予告なく変わりうる)。
-- `ccr/review_threads` の返り値はスレッドごとの `resolved` / `outdated` / `path` / `line` / `comment_ids` だけで、スレッドの node ID・コメントの author・本文を含まない。`resolve-pr-threads` の判定 (`THREAD_RESOLVE_SCOPE=own` の author 判定、指摘内容と現在のコードの突き合わせ) に使うには REST でコメントを 1 件ずつ引き直す必要があり、resolve もコメント ID 起点の別手順になる。gh / MCP と並ぶ 3 本目の経路を抱えることになるので、MCP で足りる現状では採用しない。
+- `ccr/review_threads` の返り値はスレッドごとの `resolved` / `outdated` / `path` / `line` / `comment_ids` だけで、スレッドの node ID・コメントの author・本文を含まない。`resolve-pr-threads` の判定 (`THREAD_RESOLVE_SCOPE=own` の author 判定、指摘内容と現在のコードの突き合わせ) に使うには REST でコメントを引き直して突き合わせる必要があり、resolve もコメント ID 起点の別手順になる。gh / MCP と並ぶ resolve の 3 本目の手順を、仕様の保証が無いまま抱えることになる。
+- resolve は過去の指摘を畳む後片付けで、見送ってもレビューの投稿は止まらない。見送ったことは報告に出るので、MCP を接続して `resolve-pr-threads` を単独で実行するか、人が resolve すればよい (`run-pr-review` ごと再実行すると Review が重複する)。
 
 例外は `distill-pr-reviews`: 収集ロジックが bash スクリプト (`scripts/collect-signals.sh`) にあり、bash からは MCP ツールを呼べないため **gh チャネル専用** (gh が使えない環境では実行できない)。PR 一覧 (`gh pr list`) と PR 詳細の取得が GraphQL なので、gh の REST だけが通るクラウドセッションでも実行できない。
 
@@ -265,7 +278,7 @@ PR を作ったら呼ぶよう、全プロジェクト共通の指示に書い�
 
 委譲中の PR では、A と同じアカウントの AI レビュー (AI 自動投稿マーカーと `AI-REVIEW-RESULT` 行を持つ Review) とその指摘コメント (重要度ラベルで始まるもの)、同じアカウントの AI 投稿の返信 (先頭行に `[AI 自動投稿]` を含むもの) を、通常の PR 監視 (クラウドの webhook、デスクトップアプリの PR モニタ) では扱わない。B も A と同じユーザーの GitHub 認証で投稿するので、監視と委譲の両方で同じ Review に二重に対応しないようにするため。そのぶん、委譲中に同じアカウントから手動実行した AI レビューには自動では対応しない (対応させたいときは A に明示的に頼む)。委譲中に見送った webhook は再送されないので、委譲を終えたあとも自動では扱われない。委譲を終えたあとに届いた Review は、B から知らされて対応済みのものを除き、通常の PR 監視で扱う。
 
-A は、B の Review に属する指摘コメントを `gh api` (GitHub REST API) で Review の ID から取る (GitHub MCP ツールには Review ごとのコメント一覧を取る手段が無いため)。`gh api` が REST を呼べない環境では、A は B の Review に対応できない。それ以外の GitHub の読み取りとスレッドへの返信は、`run-pr-review` と同じ手順で決めたチャネル (クラウドでは通常 MCP、ローカルでは通常 gh) で行う。
+A は、B の Review に属する指摘コメントを `gh api` (GitHub REST API) で Review の ID から取る (GitHub MCP ツールには Review ごとのコメント一覧を取る手段が無いため)。`gh api` が REST を呼べない環境では、A は B の Review に対応できない。それ以外の GitHub の読み取りとスレッドへの返信は、`run-pr-review` と同じ手順で決めたチャネル (クラウドでは GitHub MCP があれば MCP、無ければ gh-rest。ローカルでは通常 gh) で行う。A は resolve をしないので、gh-rest でも対応に要る操作はすべてできる。
 
 B のモデルと effort は、既定で `claude-opus-5-5` / `medium`。`REVIEW_MODEL` / `REVIEW_EFFORT` で変えられる。
 
@@ -314,7 +327,7 @@ permissions:
 
 > `Bash(bash '/home/runner/.claude/plugins/*)` / `Bash(bash "/home/runner/.claude/plugins/*)` は、skill が同梱スクリプト (`compose-review` / `post-pr-review` の `scripts/*.sh`) をインストール先の絶対パスで `bash '<パス>' KEY=VALUE ...` の形で呼ぶためのもの。許可規則はコマンドの文字列そのままで照合され、クォートも一致させる必要があるので、単一引用符と二重引用符の両方を並べている。`/home/runner/.claude/plugins/` は GitHub ホストランナー (`HOME=/home/runner`) で plugin が入る場所なので、self-hosted ランナー等で `HOME` が違う場合はそこを書き換える。`Bash(bash:*)` のように `bash` 全体を許可すると `bash -c '...'` で任意のコマンドを実行できてしまうので、インストール先に限定している。値を `MODE=pr bash ...` のような先頭の環境変数代入で渡すと許可規則に一致しないため、skill は値を引数で渡す。`Bash(jq *)` は、skill がスクリプトの出力 JSON を読む・組み立てるために使う (jq はコマンドを実行できない)。
 
-> 上記 `--allowedTools` は GitHub Actions (= gh チャネル) 用。gh の GraphQL が使えず GitHub MCP ツールが使える環境 (Claude Code のクラウドセッション等) では `CHANNEL=mcp` が選ばれ、PR の一覧と読み取り・CI ログの取得・Review の投稿・スレッドへの返信と resolve に GitHub MCP のツールが代わりに使われる (詳細は「GitHub アクセスチャネル」)。執筆時点の github-mcp-server での名前は `pull_request_read` / `list_pull_requests` / `get_job_logs` / `pull_request_review_write` / `add_comment_to_pending_review` / `add_reply_to_pull_request_comment` / `resolve_review_thread` で、許可設定には接頭辞を付けた完全な名前 (サーバーを `github` の名前で登録していれば `mcp__github__pull_request_read` 等) を書く。この一覧は許可設定の目安であり、名前は MCP サーバーの登録名とバージョンで変わるので、実際の名前は利用環境のツール一覧で確かめる。
+> 上記 `--allowedTools` は GitHub Actions (= gh チャネル) 用。gh の GraphQL が使えず GitHub MCP ツールも無い環境では `CHANNEL=gh-rest` が選ばれ、`gh api` (REST) だけを使う (上の `Bash(gh api:*)` で足りる)。gh の GraphQL が使えず GitHub MCP ツールが使える環境 (Claude Code のクラウドセッション等) では `CHANNEL=mcp` が選ばれ、PR の一覧と読み取り・CI ログの取得・Review の投稿・スレッドへの返信と resolve に GitHub MCP のツールが代わりに使われる (詳細は「GitHub アクセスチャネル」)。執筆時点の github-mcp-server での名前は `pull_request_read` / `list_pull_requests` / `get_job_logs` / `pull_request_review_write` / `add_comment_to_pending_review` / `add_reply_to_pull_request_comment` / `resolve_review_thread` で、許可設定には接頭辞を付けた完全な名前 (サーバーを `github` の名前で登録していれば `mcp__github__pull_request_read` 等) を書く。この一覧は許可設定の目安であり、名前は MCP サーバーの登録名とバージョンで変わるので、実際の名前は利用環境のツール一覧で確かめる。
 
 ## 利用方法 (ローカル Claude Code)
 
