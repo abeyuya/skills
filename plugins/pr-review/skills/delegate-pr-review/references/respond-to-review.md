@@ -32,4 +32,4 @@ push を終えてから、対象スレッドすべてに返信する (返信の�
 - 返信の呼び方 (数値 comment ID の取り方を含む) は `resolve-pr-threads` Step 1 / Step 3-2 に従う。ただし Step 1 の「返信と resolve の手段を先に確かめる」は、resolve をしない A には当てはまらない (返信ツールがあれば返信する)。`CHANNEL=gh-rest` では `resolve-pr-threads` が Step 0 で終わるので、それに代えて REST の `gh api -X POST repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/comments/<先頭コメントの ID>/replies -F body=@<本文のファイル>` で返信する (先頭コメントの ID は Phase 2 Step 2-5 で取った `id`)。
 - 返信に失敗したスレッドは、最後の報告に含める (次のラウンドの対象は新しい Review の指摘だけなので、ここで報告しないと残ったままになる)。
 
-A はスレッドを resolve しない。修正が指摘どおりかの確認は、再レビュー時に B の `run-pr-review` が `resolve-pr-threads` で行うか、人が行う。A が自分の修正を自分で resolve すると、委譲で避けたかった「実装した側だけの判断」で指摘が閉じてしまう。
+A はスレッドを resolve しない。修正が指摘どおりかの確認は、再レビュー時に B の `run-pr-review` が `resolve-pr-threads` で行うか、人が行う (B が `CHANNEL=gh-rest` で動いた回は resolve が見送られるので、人が行う)。A が自分の修正を自分で resolve すると、委譲で避けたかった「実装した側だけの判断」で指摘が閉じてしまう。
