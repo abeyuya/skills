@@ -1,6 +1,6 @@
 ---
 name: resolve-pr-threads
-description: PR の過去レビュースレッドのうち、指摘どおりに修正済みのものだけを resolve する。再レビュー後に古いスレッドを畳むのに使う。`THREAD_RESOLVE_SCOPE` 引数 (all / own / none) で resolve 範囲を制御する。判定に迷う場合は resolve しない。
+description: PR の過去レビュースレッドのうち、指摘どおりに修正済みのものだけを resolve する。再レビュー後に古いスレッドを畳むのに使う。`THREAD_RESOLVE_SCOPE` 引数 (all / own / none) で resolve 範囲を制御する。判定に迷う場合は resolve しない。gh の REST だけが使える環境 (`CHANNEL=gh-rest`) では resolve を見送り、その旨を報告する。
 ---
 
 # resolve-pr-threads skill
