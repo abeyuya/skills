@@ -184,17 +184,17 @@ REST だけが通り MCP も無いときは `gh-rest` を選ぶ。GraphQL を使
 | Review 投稿 | (もともと REST) | `gh` と同じ `POST .../pulls/{n}/reviews` |
 | 過去スレッドへの返信と resolve | `addPullRequestReviewThreadReply` / `resolveReviewThread` | **見送る** (REST に resolve が無い。返信だけ残すと「resolve します」と書いたスレッドが畳まれずに残るので、返信もしない) |
 
-`gh-rest` で見送るのは resolve だけで、レビューの投稿までは行い、見送ったことを `run-pr-review` の報告に明記する。resolve は過去の指摘を畳む後片付けで、レビュー本体ではないため。MCP があれば MCP を優先する (gh → MCP → gh-rest の順)。
+`gh-rest` で見送るのは resolve だけで、レビューの投稿までは行い、見送ったことを `run-pr-review` の報告に明記する。MCP があれば MCP を優先する。
 
 チャネル解決手順は `run-pr-review` Step 1-2 を正典とし (gh の REST probe `gh api repos/<OWNER>/<REPO>` と GraphQL probe `gh api graphql` (repository 起点の最小クエリ) が両方とも成功すれば `gh` → そうでなければ MCP ツールの有無 → REST probe だけが成功していれば `gh-rest` → どれも不可ならエラー)、`run-pr-review` が 1 回だけ解決して `post-pr-review` / `resolve-pr-threads` へ `CHANNEL` として転送する。各 skill を単独で呼ぶ場合は skill 側が `run-pr-review` Step 1-2 と同じ手順で自力解決する (手順の全文は各 skill には再掲せず正典を参照)。
 
 SKILL.md に書いた GitHub MCP のツール名 (`pull_request_read` など)・method・引数名は、GitHub 公式 MCP サーバー (github-mcp-server) の執筆時点の名前を例として書いたもの。ツールの完全な名前の接頭辞 (`mcp__<サーバーの登録名>__`) は MCP の接続のしかたで、ツール名や引数はサーバーのバージョンで変わるため、SKILL.md の手順には接頭辞を書かず、実行時にセッションのツールの schema で確かめさせている (正典は `run-pr-review` Step 1-2「MCP ツール名の扱い」)。名前が変わっても skill の修正を待たずに動き、「GitHub に書き込まない」等の禁止も名前の一覧ではなく目的で決まる。
 
-クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`GET /repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` / `POST /repos/{owner}/{repo}/pulls/{n}/ccr/comments/{comment_id}/resolve` 等) を案内する。本 plugin はこれを採用せず、resolve したいときは MCP を使う。`gh-rest` でも使わず、resolve を見送る。理由は次の 3 つ:
+クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`GET /repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` / `POST /repos/{owner}/{repo}/pulls/{n}/ccr/comments/{comment_id}/resolve` 等) を案内する。本 plugin は `gh-rest` でもこれを使わず、resolve を見送る (resolve したいときは MCP を使う)。理由は次の 3 つ:
 
 - 公開ドキュメントが無く、エラー応答の中でしか案内されていない (Claude Code のプロキシ固有で、仕様が予告なく変わりうる)。
 - `ccr/review_threads` の返り値はスレッドごとの `resolved` / `outdated` / `path` / `line` / `comment_ids` だけで、スレッドの node ID・コメントの author・本文を含まない。`resolve-pr-threads` の判定 (`THREAD_RESOLVE_SCOPE=own` の author 判定、指摘内容と現在のコードの突き合わせ) に使うには REST でコメントを引き直して突き合わせる必要があり、resolve もコメント ID 起点の別手順になる。gh / MCP と並ぶ resolve の 3 本目の手順を、仕様の保証が無いまま抱えることになる。
-- resolve を見送っても失うのは後片付けだけで、レビューの投稿は止まらない。見送ったことは報告に出るので、MCP を接続して再実行するか、人が resolve すればよい。
+- resolve は過去の指摘を畳む後片付けで、見送ってもレビューの投稿は止まらない。見送ったことは報告に出るので、MCP を接続して再実行するか、人が resolve すればよい。
 
 例外は `distill-pr-reviews`: 収集ロジックが bash スクリプト (`scripts/collect-signals.sh`) にあり、bash からは MCP ツールを呼べないため **gh チャネル専用** (gh が使えない環境では実行できない)。PR 一覧 (`gh pr list`) と PR 詳細の取得が GraphQL なので、gh の REST だけが通るクラウドセッションでも実行できない。
 
