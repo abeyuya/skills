@@ -278,7 +278,7 @@ PR を作ったら呼ぶよう、全プロジェクト共通の指示に書い�
 
 委譲中の PR では、A と同じアカウントの AI レビュー (AI 自動投稿マーカーと `AI-REVIEW-RESULT` 行を持つ Review) とその指摘コメント (重要度ラベルで始まるもの)、同じアカウントの AI 投稿の返信 (先頭行に `[AI 自動投稿]` を含むもの) を、通常の PR 監視 (クラウドの webhook、デスクトップアプリの PR モニタ) では扱わない。B も A と同じユーザーの GitHub 認証で投稿するので、監視と委譲の両方で同じ Review に二重に対応しないようにするため。そのぶん、委譲中に同じアカウントから手動実行した AI レビューには自動では対応しない (対応させたいときは A に明示的に頼む)。委譲中に見送った webhook は再送されないので、委譲を終えたあとも自動では扱われない。委譲を終えたあとに届いた Review は、B から知らされて対応済みのものを除き、通常の PR 監視で扱う。
 
-A は、B の Review に属する指摘コメントを `gh api` (GitHub REST API) で Review の ID から取る (GitHub MCP ツールには Review ごとのコメント一覧を取る手段が無いため)。`gh api` が REST を呼べない環境では、A は B の Review に対応できない。それ以外の GitHub の読み取りとスレッドへの返信は、`run-pr-review` と同じ手順で決めたチャネル (クラウドでは GitHub MCP があれば MCP、無ければ gh-rest。ローカルでは通常 gh) で行う。A は resolve をしないので、gh-rest でも対応に要る操作はすべてできる。ただし B も同じ環境で動くので、B の再レビューでも過去スレッドの resolve は見送られる。A は最後の報告でその旨を伝える。
+A は、B の Review に属する指摘コメントを `gh api` (GitHub REST API) で Review の ID から取る (GitHub MCP ツールには Review ごとのコメント一覧を取る手段が無いため)。`gh api` が REST を呼べない環境では、A は B の Review に対応できない。それ以外の GitHub の読み取りとスレッドへの返信は、`run-pr-review` と同じ手順で決めたチャネル (クラウドでは GitHub MCP があれば MCP、無ければ gh-rest。ローカルでは通常 gh) で行う。A は resolve をしないので、gh-rest でも対応に要る操作はすべてできる。
 
 B のモデルと effort は、既定で `claude-opus-5-5` / `medium`。`REVIEW_MODEL` / `REVIEW_EFFORT` で変えられる。
 

@@ -312,7 +312,7 @@ B が失敗したか、異常終了した可能性がある。自動では再試
 
 この Step 2 のどこで対応をやめて終える場合も (2-1 の確認に通らない / 2-2 の対応済みの ID / 2-5 で指摘を取れない等)、クラウド経路では B をアーカイブせず、B が残っていることを報告に含める (やり直しに同じ B を使うため)。
 
-1. `review=` の ID がこの PR の Review であることを確かめる。PR の Review の一覧を全ページ取り、その ID を探す (`CHANNEL=mcp`: GitHub MCP の PR 読み取りツール (現行は `pull_request_read`) を method=`get_reviews` で呼ぶ。`CHANNEL=gh` / `gh-rest`: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews --jq '.[] | {id, login: .user.login, commit_id, body}'`)。次をすべて満たさなければ対応せず、ユーザーに報告して終える。
+1. `review=` の ID がこの PR の Review であることを確かめる。PR の Review の一覧を全ページ取り、その ID を探す (`CHANNEL=mcp`: GitHub MCP の PR 読み取りツール (現行は `pull_request_read`) を method=`get_reviews` で呼ぶ。`CHANNEL=gh` / `gh-rest`: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews --jq '.[] | {id, login: .user.login, commit_id, body}'`。`gh-rest` では `--paginate` の代わりに `?per_page=100&page=<N>` を、返った件数が 100 未満になるまで回す (run-pr-review Step 2 と同じ理由。5 の Review のコメントの一覧も同じ)。次をすべて満たさなければ対応せず、ユーザーに報告して終える。
    - その ID の Review がこの PR にある
    - author が A と同じアカウント (`CHANNEL=mcp`: GitHub MCP の認証ユーザー取得ツール (現行は `get_me`) が返す `login`。`CHANNEL=gh` / `gh-rest`: `gh api user --jq .login`)
    - 本文冒頭に AI 自動投稿マーカーと `AI-REVIEW-RESULT` 行がある
@@ -337,7 +337,7 @@ B が失敗したか、異常終了した可能性がある。自動では再試
   - 返信だけにした指摘と、その理由
   - ユーザーの判断待ちの指摘
   - 返信に失敗したスレッド (Step 5)
-  - 修正したが未 resolve のスレッドの件数 (最終ラウンドの修正は再レビューも A の resolve も無いので、未 resolve のまま残る。会話の resolve を必須にしているリポジトリでは、人が確認して resolve するか、再レビューを依頼するまでマージできない)。`CHANNEL` が `gh-rest` なら、B も同じ環境で動くので再レビューでも resolve は見送られ、前のラウンドで修正したスレッドも未 resolve のまま残る。その旨も添える
+  - 修正したが未 resolve のスレッドの件数 (最終ラウンドの修正は再レビューも A の resolve も無いので、未 resolve のまま残る。会話の resolve を必須にしているリポジトリでは、人が確認して resolve するか、再レビューを依頼するまでマージできない)。
   - エスカレーション判定 (`escalate=1` だった場合) と、インラインに出ていない指摘の件数 (Step 2-6 で差があった場合)
   - B のモデルと effort。クラウド経路は、アーカイブの前に引いた `get_session` の結果のモデル / effort (「経路」の表) を書く。effort が `REVIEW_EFFORT` と違えば、その旨も書く。effort が返っていなければ `不明` と書き、違うとは書かない。サブエージェント経路は、Agent ツールに渡した `model` / `effort` を書く。`model` は別名なので、実際にどの版で動いたかは分からないと添える (`REVIEW_MODEL` に合う別名が無く `opus` を渡した場合や、引数が無くて省いた場合はその旨も)
   - B の外部レビューが縮退していた場合はその旨 (Phase 1 Step 1-1 でネスト上限が 1 なのにサブエージェント経路にした場合と、Step 2-3 で縮退を見つけた場合)
