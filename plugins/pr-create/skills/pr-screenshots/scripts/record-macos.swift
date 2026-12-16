@@ -69,28 +69,38 @@ struct Overlay {
         marks.append((Date().timeIntervalSince1970, point, pressed))
     }
 
-    func export(in dir: URL, size: CGSize) throws {
+    func export(in dir: URL, size: CGSize, end: Double, cancelled: DispatchSemaphore) throws {
+        func run(_ tool: Process) throws {
+            try tool.run()
+            while tool.isRunning {
+                if cancelled.wait(timeout: .now() + .milliseconds(50)) == .success {
+                    if tool.isRunning { kill(tool.processIdentifier, SIGKILL) }
+                    tool.waitUntilExit()
+                    throw Failure("書き出しを中断しました")
+                }
+            }
+        }
         let movie = dir.appendingPathComponent("capture.mov")
         // 起動と実際の収録開始には差がある。MOV が作られた時刻を動画の原点とする。
         guard let start = try movie.resourceValues(forKeys: [.creationDateKey]).creationDate?.timeIntervalSince1970,
-              let last = marks.last else { throw Failure("録画開始時刻が不明です") }
+              let first = marks.first, first.0 >= start else { throw Failure("操作前に録画が開始されたことを確認できません") }
         let probe = Process()
         let pipe = Pipe()
         probe.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         probe.arguments = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                            "stream=width,height,duration", "-of", "csv=p=0", movie.path]
         probe.standardOutput = pipe
-        try probe.run()
-        probe.waitUntilExit()
+        try run(probe)
         let info = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ",").compactMap { Double($0) }
-        guard probe.terminationStatus == 0, info.count == 3, info[2] >= last.0 - start,
+        guard probe.terminationStatus == 0, info.count == 3, info[2] >= end - start - 0.25,
               [1.0, 2.0].contains(where: { abs(info[0] - size.width * $0) <= 1 && abs(info[1] - size.height * $0) <= 1 })
         else { throw Failure("録画範囲または長さが不正です") }
 
         var commands = ""
-        for (timestamp, point, pressed) in marks {
-            let time = max(0, timestamp - start)
+        for (index, mark) in marks.enumerated() {
+            let (timestamp, point, pressed) = mark
+            let time = index == 0 ? 0 : timestamp - start
             let x = Int(point.x.rounded()), y = Int(point.y.rounded())
             commands += "\(time) overlay@pointer x \(x - 32), overlay@pointer y \(y - 32), "
             commands += "overlay@ring x \(pressed ? x - 32 : -64), overlay@ring y \(y - 32);\n"
@@ -133,9 +143,8 @@ struct Overlay {
             "pad=ceil(iw/2)*2:ceil(ih/2)*2"
         encoder.arguments = ["ffmpeg", "-loglevel", "error", "-nostdin", "-i", "capture.mov",
                              "-i", "ring.png", "-i", "pointer.png", "-filter_complex", filter,
-                             "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "demo.mp4"]
-        try encoder.run()
-        encoder.waitUntilExit()
+                             "-t", String(end - start), "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "demo.mp4"]
+        try run(encoder)
         guard encoder.terminationStatus == 0 else { throw Failure("ffmpeg による動画の書き出しに失敗しました") }
     }
 }
@@ -172,25 +181,37 @@ func record(pid: pid_t, out: URL, steps: [Step]) throws {
                           temp.appendingPathComponent("capture.mov").path]
     let deadline = uptime() + seconds + 10
     try recorder.run()
+    // 親だけを中断した場合も子プロセスの収録を止める。
+    let cancelled = DispatchSemaphore(value: 0)
+    let signals = [SIGINT, SIGTERM].map { number in
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+        signal(number, SIG_IGN)
+        source.setEventHandler { cancelled.signal() }
+        source.resume()
+        return source
+    }
     defer {
+        signals.forEach { $0.cancel() }
         if recorder.isRunning {
             kill(recorder.processIdentifier, SIGKILL)
             recorder.waitUntilExit()
         }
     }
     func check() throws {
-        guard recorder.isRunning, try Target(pid) == target else { throw Failure("録画中断またはウインドウの変更") }
+        guard cancelled.wait(timeout: .now()) == .timedOut, recorder.isRunning,
+              try Target(pid) == target else { throw Failure("録画中断またはウインドウの変更") }
     }
     func pause(_ ms: Int) throws {
-        for i in stride(from: 0, to: ms, by: 50) {
+        let end = uptime() + Double(ms) / 1000
+        while uptime() < end {
             try check()
-            usleep(useconds_t(min(50, ms - i) * 1000))
+            Thread.sleep(forTimeInterval: max(0, min(0.05, end - uptime())))
         }
     }
     var cursor = CGPoint(x: min(48, bounds.midX), y: min(60, bounds.midY))
     var overlay = Overlay()
-    overlay.mark(cursor)
     try pause(1200)
+    overlay.mark(cursor)
     for step in steps {
         switch step {
         case let .wait(ms): try pause(ms)
@@ -211,24 +232,29 @@ func record(pid: pid_t, out: URL, steps: [Step]) throws {
             cursor = point
             if click {
                 try pause(240)
+                let down = try target.event(.leftMouseDown, at: point)
+                let up = try target.event(.leftMouseUp, at: point)
                 try check()
-                try target.event(.leftMouseDown, at: point).postToPid(pid)
+                down.postToPid(pid)
+                up.postToPid(pid)
                 overlay.mark(point, pressed: true)
-                usleep(120000)
-                try target.event(.leftMouseUp, at: point).postToPid(pid)
-                try pause(390)
+                try pause(510)
                 overlay.mark(point)
             }
         }
     }
-    try pause(500)
+    try pause(900)
+    let end = Date().timeIntervalSince1970
     while recorder.isRunning {
-        guard uptime() < deadline else { throw Failure("録画が終了しません") }
+        guard cancelled.wait(timeout: .now()) == .timedOut, uptime() < deadline else { throw Failure("録画が終了しません") }
         usleep(50000)
     }
     guard recorder.terminationStatus == 0 else { throw Failure("screencapture が失敗しました") }
-    try overlay.export(in: temp, size: target.size)
-    try files.moveItem(at: temp.appendingPathComponent("demo.mp4"), to: out)
+    try overlay.export(in: temp, size: target.size, end: end, cancelled: cancelled)
+    let result = temp.appendingPathComponent("demo.mp4")
+    try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: result.path)
+    guard cancelled.wait(timeout: .now()) == .timedOut else { throw Failure("中断しました") }
+    try files.moveItem(at: result, to: out)
 }
 
 do {
