@@ -5,7 +5,7 @@ PR を作成するときに使う skill 群。PR 本文をどの構成で書く�
 ## 提供 skill
 
 - `skills/pr-template`: PR 本文の構成を「ユーザー・プロジェクトの指示ファイルの指示 → プロジェクトの PR テンプレート (`.github/pull_request_template.md` 等) → フォールバックのテンプレート」の順で決める skill。どちらも無いときに使うフォールバックのテンプレートを [`assets/pull_request_template.md`](skills/pr-template/assets/pull_request_template.md) に同梱する (節は「このPRで実現したいこと」「関連リンク」「変更内容」「動作確認スクリーンショット」「特に人間にレビューしてほしい箇所」)。
-- `skills/pr-screenshots`: UI の変更を含む PR で、影響を受ける画面の before / after (撮影した画像・動画) と、新しい画面・機能のウォークスルーの動画を PR 本文に載せる手順を定める skill。撮り忘れた before を分岐元の worktree で撮る手順、gh の `--attach` での添付と push 後の差し替えの手順を含む。[ブラウザ](skills/pr-screenshots/scripts/record-browser.mjs) と [macOS アプリ](skills/pr-screenshots/scripts/WindowRecording.swift) には、カーソルの移動とクリック位置が見える録画用コードを同梱する。
+- `skills/pr-screenshots`: UI の変更を含む PR で、影響を受ける画面の before / after (撮影した画像・動画) と、新しい画面・機能のウォークスルーの動画を PR 本文に載せる手順を定める skill。撮り忘れた before を分岐元の worktree で撮る手順、gh の `--attach` での添付と push 後の差し替えの手順を含む。[ブラウザ](skills/pr-screenshots/scripts/record-browser.mjs) と [macOS アプリ](skills/pr-screenshots/scripts/record-macos.swift) には、カーソルの移動とクリック位置が見える録画用コードを同梱する。
 - `skills/pr-diagrams`: PR 本文に図を載せるかどうかの判断、mermaid 図の描き方、mermaid-cli での描画の確認、mermaid で表しにくい図の PNG への書き出しと添付の手順を定める skill。
 
 いずれもモデルが自動で選んで読む想定の skill で、PR の作成・本文の更新・UI の変更の前に、description の条件に合えば読まれる。
@@ -18,8 +18,8 @@ PR を作成するときに使う skill 群。PR 本文をどの構成で書く�
 
 - **gh (`--attach` に対応した版)**: 撮影した画像・動画と、PNG に書き出した図の添付に使う (`pr-screenshots` / `pr-diagrams`)。使えない (gh が古い・GitHub MCP で PR を作る等) ときは、ファイルをユーザーに送って添付を依頼する。
 - **Chrome (または Chromium) と Node.js 22.13 以上 (`npx`)**: mermaid-cli での描画の確認と、SVG / HTML の図の PNG への書き出しに使う (`pr-diagrams`)。
-- **録画の手段**: iOS シミュレータは `xcrun simctl`、Android エミュレータは `adb`、macOS の単一ウインドウは macOS 15 以上・Swift 6・画面収録の許可、ブラウザで動く画面は同梱の `scripts/record-browser.mjs` と、それが使う Playwright 1.61 以上・Chrome (`pr-screenshots`)。
-- **ffmpeg**: ブラウザで動く画面の録画 (libx264 入りが要る) と、動画がサイズの上限を超えるときの再エンコードに使う (`pr-screenshots`)。再エンコードだけなら、macOS では代わりに標準の `avconvert` も使える。
+- **録画の手段**: iOS シミュレータは `xcrun simctl`、Android エミュレータは `adb`、macOS アプリは macOS 26 以上・標準の `screencapture`・Swift・画面収録とアクセシビリティの許可、ブラウザで動く画面は同梱の `scripts/record-browser.mjs` と、それが使う Playwright 1.61 以上・Chrome (`pr-screenshots`)。
+- **ffmpeg**: ブラウザと macOS アプリの録画 (libx264 入りが要る。macOS では ffprobe も使う) と、動画がサイズの上限を超えるときの再エンコードに使う (`pr-screenshots`)。再エンコードだけなら、macOS では代わりに標準の `avconvert` も使える。
 
 ## 利用方法 (ローカル Claude Code)
 
@@ -55,16 +55,34 @@ claude --plugin-dir plugins/pr-create
 
 ### macOS の録画例を試す
 
-このディレクトリで次を実行する。出力先の `demo.mp4` で、矢印が「1 を追加」と「リセット」へ順に移動し、クリック位置に輪が出ることを確認する。カウンターが 0 → 1 → 0 と変化することはコードでも検証する。
+起動済みのアプリはそのまま録画できる。収録は別プロセスで行い、実マウスは動かさない。[操作と座標の指定方法](skills/pr-screenshots/SKILL.md)を確認する。
+
+以下は背面で操作できる独立したカウンターの例。カウンターに録画用のコードは含まれない。このディレクトリでビルドし、右の「1 を追加」と左の「リセット」を外からクリックする。
 
 ```bash
 out=$(mktemp -d) &&
-swiftc -target "$(uname -m)-apple-macos15" skills/pr-screenshots/{scripts/WindowRecording,examples/Counter}.swift -o "$out/demo" &&
-  (cd "$out" && ./demo && echo "$PWD/demo.mp4")
+swiftc -parse-as-library skills/pr-screenshots/examples/Counter.swift -o "$out/Counter" &&
+swiftc skills/pr-screenshots/scripts/record-macos.swift -o "$out/record"
 ```
-
-中断時の回帰テストは同じ実行ファイルで行う。最初のクリック後に録画エラーを注入し、リセットされずに元のエラーが返ることを確認する。途中までの `interrupted.mp4` は PR に添付しない。
 
 ```bash
-(cd "$out" && ./demo --interrupt)
+"$out/Counter" &
+pid=$!
+sleep 1
+"$out/record" "$pid" "$out/demo.mp4" click:526,320 wait:700 click:267,320 &&
+  echo "$out/demo.mp4"
 ```
+
+動画で矢印が移動し、両方のクリック位置に輪が出て、値が 0 → 1 → 0 に変わることを確認する。
+
+同じカウンターで録画の中断も試せる。最初のクリック後の待機中に子プロセスの録画だけを止める。録画コマンドが失敗し、出力ファイルが残らず、値が 1 のままであることを確認する。
+
+```bash
+"$out/record" "$pid" "$out/abort.mp4" click:526,320 wait:3000 click:267,320 &
+runner=$!
+sleep 3.2
+child=$(pgrep -P "$runner" -x screencapture) && kill -INT "$child"
+wait "$runner"
+```
+
+確認後は `kill "$pid"` でサンプルを終了する。

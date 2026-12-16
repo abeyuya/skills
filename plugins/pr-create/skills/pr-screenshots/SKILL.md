@@ -19,10 +19,12 @@ description: UI の変更を含む作業で、UI を変更する前 (before の�
     - バックグラウンドで始めるときは、出力を切り離して `nohup <録画のコマンド> >/dev/null 2>&1 & echo $! > <pid ファイル>` の形にする (切り離さないと、ツールの呼び出しが返らなくなる)。録画のプロセスが終わるのは `for i in $(seq <上限の秒数>); do kill -0 "$(cat <pid ファイル>)" 2>/dev/null || break; sleep 1; done` で待つ。上限までに終わらなければ `kill -KILL "$(cat <pid ファイル>)"` で止め、途中のファイルは消して、撮れなかった旨を報告する
     - iOS シミュレータは `xcrun simctl io booted recordVideo --codec=h264 <path>.mov` を上の形で始め、操作を終えたら `kill -INT "$(cat <pid ファイル>)"` で止める (ほかの simctl のプロセスを巻き込まないよう、録画のプロセスだけに送る)。SIGINT 以外で止めるとファイルが書き終わらずに壊れるので、上限 30 秒で終わるのを待ってから使う。QuickTime 形式で書き出されるので拡張子は `.mov`
     - Android エミュレータは `adb shell screenrecord --time-limit <秒> /sdcard/<name>.mp4` に操作に要る秒数を指定して上の形で始め、その間に操作する。`<秒>` + 10 秒を上限に終わるのを待ってから取り出す (adb を強制終了すると mp4 が壊れることがある)。既定は 180 秒で、Android の版によってはそれが上限 (上限を超える値を渡すと録画されない)。`adb pull` で取り出し、端末側のファイルは消す
-  - macOS アプリの単一ウインドウは [WindowRecording.swift](scripts/WindowRecording.swift) をテスト用アプリに加えて撮る。macOS 15 以上、Swift 6、画面収録の許可が要る。ScreenCaptureKit で対象ウインドウだけを最大 60fps の H.264 MP4 に録画する
-    - [実行例](examples/Counter.swift) のように、固定サイズのテスト用 NSWindow に `window.contentView = RecordingContainer(content: appView, frame: frame)` でアプリのビューを入れる。表示後、NSApp.run() 中に MainActor から `try await recordWindow(window, to: url) { mouse in … }` に渡す。出力はリポジトリ外の未使用の `.mp4` パスにする。完了まで待ち、失敗した場合は途中のファイルを使わない
-    - contentView の左上を原点に、右・下への距離をポイントで指定する。`try await mouse.click(x: 240, y: 120)` で移動と左クリック、`try await mouse.move(x: 400, y: 200)` で移動だけを行う。アプリ内のマウスイベントと同じ座標に矢印と輪を描き、OS のポインタは動かさない。各操作後に期待する表示や状態を確認し、結果を読み取れる間を置く
-    - 画面遷移は appView 内で行い、録画中は RecordingContainer の子ビューを追加・削除しない。同じウインドウの録画と操作は一つずつ await する。別ウインドウ、システムメニュー、実際のポインタ位置を参照する操作は対象外。必要なときは対象範囲だけをカーソル・クリック表示付きで連続録画できる別の手段を使う
+  - macOS アプリは通常版を起動し、[record-macos.swift](scripts/record-macos.swift) を別プロセスで実行する。対象アプリの改修や録画用ビルドは不要。macOS 26 以上、Swift、ffmpeg (libx264)・ffprobe、画面収録とアクセシビリティの許可が要る
+    - テスト用プロセスの PID を確認し、同じデスクトップに通常ウインドウを 1 枚だけ表示する。ほかのアプリの背面に置いてよい。最小化はしない。撮影中はそのウインドウを操作したりサイズを変えたりしない
+    - `screencapture -x -o -l<ウインドウ ID> <画像>.png` で対象と位置を確認する。ID は `CGWindowListCopyWindowInfo` で対象 PID の通常ウインドウを調べる。座標はタイトルバーを含む左上から右・下へのポイント。Retina の画像はピクセルとポイントの比で換算する
+    - `swift <SKILL.md のディレクトリ>/scripts/record-macos.swift <PID> <未使用のパス>.mp4 click:526,320 wait:700 click:267,320` のように操作を順に指定する。数値は例。`move:x,y` は移動、`click:x,y` は移動後に左クリック、`wait:ミリ秒` は待機
+    - 標準の `screencapture` でウインドウを連続録画する。CGEvent は対象プロセスにだけ送り、送信座標と時刻から動画に矢印と輪を描く。ユーザーの実マウスを移動・クリックしたり、対象を強制的に前面に出したりしない
+    - 終了コードが 0 の動画だけを使う。矢印と輪はイベントの送信を示すため、操作が効いたかも画面で確認する。背景での操作を受け付けないアプリ、システムメニュー、複数ウインドウは対象外。実ポインタが別に映る場合もある。操作が伝わらなければ実マウスを使わず、下記の静止画と説明に切り替える
   - Web アプリや管理画面などのブラウザで動く画面は、この SKILL.md と同じディレクトリの `scripts/record-browser.mjs` で撮る。操作を書いた scenario を渡すと、Playwright で操作しながら録画し、H.264 の `.mp4` を書き出す
     - Playwright の `recordVideo` や `page.screencast.start({ path })` では直接録画しない。800px 以内に縮小し、VP8・1Mbps の webm にするので、文字が潰れてカクつく。Claude in Chrome の `gif_creator` など GIF を作る道具も使わない
     - 要るものは Node.js、Playwright 1.61 以上 (`playwright-core` か `playwright`)、Chrome、libx264 入りの ffmpeg。Playwright はカレントディレクトリから解決するので、プロジェクトに入っていればそのディレクトリで実行する。無いか古いときは、リポジトリの外に `npm install --prefix <dir> playwright-core@1.61.1` で入れて、`--playwright <dir>/node_modules/playwright-core` で渡す (playwright-core はブラウザをダウンロードしない)。Chrome が標準の場所に無ければ `--chrome <実行ファイル>` で渡す
