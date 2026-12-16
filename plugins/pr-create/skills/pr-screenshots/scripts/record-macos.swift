@@ -61,7 +61,25 @@ struct Target: Equatable {
     }
 }
 
-func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
+// ScreenCaptureKit の映像 PTS と同じホストクロックで操作時刻を記録する。
+func uptime() -> Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
+
+private func checkEncoder(in dir: URL) throws {
+    // エンコーダーの有無だけでなく、この出力先で MP4 を書いて読めるかも操作前に試す。
+    let test = dir.appendingPathComponent("test.mp4")
+    for arguments in [
+        ["ffmpeg", "-v", "error", "-nostdin", "-f", "rawvideo", "-s", "16x16", "-pix_fmt", "yuv420p",
+         "-i", "/dev/zero", "-frames:v", "1", "-c:v", "libx264", test.path],
+        ["ffprobe", "-v", "error", test.path]
+    ] {
+        let tool = Process()
+        tool.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        tool.arguments = arguments
+        try tool.run()
+        tool.waitUntilExit()
+        guard tool.terminationStatus == 0 else { throw Failure("ffmpeg (libx264) と ffprobe の動作を確認してください") }
+    }
+}
 
 // 実ポインタは動かさず、送信したイベントにだけ動画内の矢印と輪を重ねる。
 struct Overlay {
@@ -102,7 +120,7 @@ struct Overlay {
         let duration = endUptime - start
         let input = try probeVideo(movie)
         // 最後の静止区間 (900ms) の末尾に限ってフレーム不足を許容し、最後の絵で補う。
-        guard input.duration >= duration - 0.5,
+        guard input.duration >= duration - 0.5, input.duration <= duration + 0.25,
               [1.0, 2.0].contains(where: { abs(input.width - size.width * $0) <= 1 && abs(input.height - size.height * $0) <= 1 })
         else { throw Failure("録画範囲または長さが不正です: \(input)、指定 \(size)、経過 \(duration) 秒") }
 
@@ -162,7 +180,7 @@ struct Overlay {
 }
 
 @available(macOS 15, *)
-private final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStreamDelegate, Sendable {
+private final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStreamDelegate, SCStreamOutput, Sendable {
     let updates = AsyncThrowingStream<Double, Error>.makeStream()
     let stopped = Mutex(false)
     let cancelled = Mutex(false)
@@ -178,8 +196,32 @@ private final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStre
         }
     }
 
+    private let startup = Mutex((recording: false, pts: Double?.none))
+
+    private func notifyStart(pts: Double? = nil) {
+        let start = startup.withLock { state -> Double? in
+            if let pts {
+                guard state.pts == nil else { return nil }
+                state.pts = pts
+            } else {
+                state.recording = true
+            }
+            return state.recording ? state.pts : nil
+        }
+        if let start { updates.continuation.yield(start) }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sample.isValid,
+              let info = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              info.first?[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
+        let pts = sample.presentationTimeStamp.seconds
+        guard pts.isFinite else { return }
+        notifyStart(pts: pts)
+    }
+
     func recordingOutputDidStartRecording(_ output: SCRecordingOutput) {
-        updates.continuation.yield(uptime())
+        notifyStart()
     }
 
     func recordingOutputDidFinishRecording(_ output: SCRecordingOutput) {
@@ -222,6 +264,7 @@ func record(pid: pid_t, out: URL, steps: [Step]) async throws {
     let temp = out.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
     try files.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? files.removeItem(at: temp) }
+    try checkEncoder(in: temp)
     let config = SCStreamConfiguration()
     config.width = Int(bounds.width) & ~1
     config.height = Int(bounds.height) & ~1
@@ -234,6 +277,7 @@ func record(pid: pid_t, out: URL, steps: [Step]) async throws {
     file.outputFileType = .mp4
     file.outputURL = temp.appendingPathComponent("capture.mp4")
     let output = SCRecordingOutput(configuration: file, delegate: events)
+    try stream.addStreamOutput(events, type: .screen, sampleHandlerQueue: DispatchQueue(label: "first-frame"))
     try stream.addRecordingOutput(output)
     let signals = [SIGINT, SIGTERM].map { number in
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
@@ -255,6 +299,7 @@ func record(pid: pid_t, out: URL, steps: [Step]) async throws {
         let timeout = events.timeout()
         defer { timeout.cancel() }
         guard let start = try await iterator.next() else { throw Failure("録画を開始できません") }
+        guard start > 0, start <= uptime() else { throw Failure("映像の時刻が不正です") }
         timeout.cancel()
         overlay = try await operate(target, steps, start: start, events: events)
         end = uptime()
