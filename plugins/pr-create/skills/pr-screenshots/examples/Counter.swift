@@ -25,11 +25,13 @@ enum Example {
     @MainActor static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 400),
+        let frame = NSRect(x: 0, y: 0, width: 760, height: 400)
+        let window = NSWindow(contentRect: frame,
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Click demo"
         let counter = Counter()
-        window.contentView = NSHostingView(rootView: Demo(counter: counter))
+        let content = NSHostingView(rootView: Demo(counter: counter))
+        window.contentView = RecordingContainer(content: content, frame: frame)
         window.center()
         window.makeKeyAndOrderFront(nil)
         Task { @MainActor in

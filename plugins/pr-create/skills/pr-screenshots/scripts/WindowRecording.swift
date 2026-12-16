@@ -1,6 +1,17 @@
 import AppKit
 import ScreenCaptureKit
 
+// 画面遷移や分割ペインのレイアウトがカーソルの重なり順や位置を変えないよう、
+// テスト用の固定サイズのウインドウではアプリのビューをこの中に置く。
+@MainActor
+final class RecordingContainer: NSView {
+    convenience init(content: NSView, frame: NSRect) {
+        self.init(frame: frame)
+        content.frame = bounds
+        addSubview(content)
+    }
+}
+
 @available(macOS 15, *)
 @MainActor
 func recordWindow(_ window: NSWindow, to url: URL,
@@ -9,13 +20,11 @@ func recordWindow(_ window: NSWindow, to url: URL,
         throw RecordingError.invalidOutput
     }
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-    guard let view = window.contentView, window.isVisible,
+    guard let view = window.contentView as? RecordingContainer, window.isVisible,
           let target = content.windows.first(where: { $0.windowID == window.windowNumber }) else {
         throw RecordingError.windowUnavailable
     }
 
-    // NSSplitView は追加したビューを分割ペインとしてレイアウトする。
-    guard !(view is NSSplitView) else { throw RecordingError.unsupportedContent }
     guard !view.subviews.contains(where: { $0 is DemoMouse }) else {
         throw RecordingError.alreadyRecording
     }
@@ -64,7 +73,7 @@ func recordWindow(_ window: NSWindow, to url: URL,
 }
 
 private enum RecordingError: Error {
-    case unsupportedContent, alreadyRecording, invalidOutput, windowUnavailable, interrupted, outsideContent
+    case alreadyRecording, invalidOutput, windowUnavailable, interrupted, outsideContent
 }
 
 @available(macOS 15, *)
@@ -88,6 +97,7 @@ private final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStre
     }
 }
 
+@available(macOS 15, *)
 @MainActor
 final class DemoMouse: NSView {
     private lazy var point = CGPoint(x: min(40, bounds.midX), y: min(40, bounds.midY))
