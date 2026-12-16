@@ -14,7 +14,7 @@ final class RecordingContainer: NSView {
 
 @available(macOS 15, *)
 @MainActor
-func recordWindow(_ window: NSWindow, to url: URL,
+func recordWindow(_ window: NSWindow, to url: URL, events: RecordingEvents = RecordingEvents(),
                   actions: @escaping @MainActor @Sendable (DemoMouse) async throws -> Void) async throws {
     guard url.isFileURL, url.pathExtension == "mp4", !FileManager.default.fileExists(atPath: url.path) else {
         throw RecordingError.invalidOutput
@@ -40,7 +40,6 @@ func recordWindow(_ window: NSWindow, to url: URL,
     config.showsCursor = false
     let file = SCRecordingOutputConfiguration()
     file.outputURL = url
-    let events = RecordingEvents()
     defer { withExtendedLifetime(events) {} }
     let stream = SCStream(filter: filter, configuration: config, delegate: events)
     let output = SCRecordingOutput(configuration: file, delegate: events)
@@ -91,7 +90,7 @@ private enum RecordingError: Error {
 }
 
 @available(macOS 15, *)
-private final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
+final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
     nonisolated let updates = AsyncThrowingStream<Void, Error>.makeStream()
 
     nonisolated func recordingOutputDidStartRecording(_ output: SCRecordingOutput) {
@@ -102,12 +101,16 @@ private final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStre
         updates.continuation.finish()
     }
 
-    nonisolated func recordingOutput(_ output: SCRecordingOutput, didFailWithError error: Error) {
+    nonisolated func fail(_ error: Error) {
         updates.continuation.finish(throwing: error)
     }
 
+    nonisolated func recordingOutput(_ output: SCRecordingOutput, didFailWithError error: Error) {
+        fail(error)
+    }
+
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
-        updates.continuation.finish(throwing: error)
+        fail(error)
     }
 }
 

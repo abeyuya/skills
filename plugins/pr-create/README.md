@@ -62,3 +62,9 @@ out=$(mktemp -d) &&
 swiftc -target "$(uname -m)-apple-macos15" skills/pr-screenshots/{scripts/WindowRecording,examples/Counter}.swift -o "$out/demo" &&
   (cd "$out" && ./demo && echo "$PWD/demo.mp4")
 ```
+
+中断時の回帰テストは同じ実行ファイルで行う。最初のクリック後に録画エラーを注入し、リセットされずに元のエラーが返ることを確認する。途中までの `interrupted.mp4` は PR に添付しない。
+
+```bash
+(cd "$out" && ./demo --interrupt)
+```
