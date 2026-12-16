@@ -14,6 +14,12 @@ func recordWindow(_ window: NSWindow, to url: URL,
         throw RecordingError.windowUnavailable
     }
 
+    // NSSplitView は追加したビューを分割ペインとしてレイアウトする。
+    guard !(view is NSSplitView) else { throw RecordingError.unsupportedContent }
+    guard !view.subviews.contains(where: { $0 is DemoMouse }) else {
+        throw RecordingError.alreadyRecording
+    }
+
     let filter = SCContentFilter(desktopIndependentWindow: target)
     let config = SCStreamConfiguration()
     // H.264 用に縦横を偶数にそろえる。
@@ -26,6 +32,7 @@ func recordWindow(_ window: NSWindow, to url: URL,
     let file = SCRecordingOutputConfiguration()
     file.outputURL = url
     let events = RecordingEvents()
+    defer { withExtendedLifetime(events) {} }
     let stream = SCStream(filter: filter, configuration: config, delegate: events)
     let output = SCRecordingOutput(configuration: file, delegate: events)
     try stream.addRecordingOutput(output)
@@ -57,33 +64,33 @@ func recordWindow(_ window: NSWindow, to url: URL,
 }
 
 private enum RecordingError: Error {
-    case invalidOutput, windowUnavailable, interrupted, outsideContent
+    case unsupportedContent, alreadyRecording, invalidOutput, windowUnavailable, interrupted, outsideContent
 }
 
 @available(macOS 15, *)
 private final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
-    let updates = AsyncThrowingStream<Void, Error>.makeStream()
+    nonisolated let updates = AsyncThrowingStream<Void, Error>.makeStream()
 
-    func recordingOutputDidStartRecording(_ output: SCRecordingOutput) {
+    nonisolated func recordingOutputDidStartRecording(_ output: SCRecordingOutput) {
         updates.continuation.yield(())
     }
 
-    func recordingOutputDidFinishRecording(_ output: SCRecordingOutput) {
+    nonisolated func recordingOutputDidFinishRecording(_ output: SCRecordingOutput) {
         updates.continuation.finish()
     }
 
-    func recordingOutput(_ output: SCRecordingOutput, didFailWithError error: Error) {
+    nonisolated func recordingOutput(_ output: SCRecordingOutput, didFailWithError error: Error) {
         updates.continuation.finish(throwing: error)
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) {
+    nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         updates.continuation.finish(throwing: error)
     }
 }
 
 @MainActor
 final class DemoMouse: NSView {
-    private var point = CGPoint(x: 40, y: 40)
+    private lazy var point = CGPoint(x: min(40, bounds.midX), y: min(40, bounds.midY))
     private var pressed = false
 
     override var isFlipped: Bool { true }
@@ -130,8 +137,7 @@ final class DemoMouse: NSView {
             let ease = t * t * (3 - 2 * t)
             point = CGPoint(x: start.x + ease * dx, y: start.y + ease * dy)
             needsDisplay = true
-            let moved = try event(.mouseMoved)
-            window?.sendEvent(moved)
+            NSApp.postEvent(try event(.mouseMoved), atStart: false)
             if t == 1 { break }
             try await Task.sleep(for: .milliseconds(16))
         }
@@ -150,9 +156,9 @@ final class DemoMouse: NSView {
         try await Task.sleep(for: .milliseconds(120))
         let down = try event(.leftMouseDown)
         let up = try event(.leftMouseUp)
-        // NSButton などの mouseDown は mouseUp を待つので、先にキューに積む。
-        NSApp.postEvent(up, atStart: true)
-        window?.sendEvent(down)
+        // アプリのローカルモニタを通し、NSButton の押下中にも mouseUp を受け取れるようにする。
+        NSApp.postEvent(down, atStart: false)
+        NSApp.postEvent(up, atStart: false)
         try await Task.sleep(for: .milliseconds(400))
     }
 }

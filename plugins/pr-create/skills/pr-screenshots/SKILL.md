@@ -22,7 +22,7 @@ description: UI の変更を含む作業で、UI を変更する前 (before の�
   - macOS アプリの単一ウインドウは [WindowRecording.swift](scripts/WindowRecording.swift) をテスト用アプリに加えて撮る。macOS 15 以上、Swift 6、画面収録の許可が要る。ScreenCaptureKit で対象ウインドウだけを最大 60fps の H.264 MP4 に録画する
     - [実行例](examples/Counter.swift) のように NSApp.run() 中、テストデータで開いた固定サイズの NSWindow を MainActor から `try await recordWindow(window, to: url) { mouse in … }` に渡す。出力はリポジトリ外の未使用の `.mp4` パスにする。完了まで待ち、失敗した場合は途中のファイルを使わない
     - contentView の左上を原点に、右・下への距離をポイントで指定する。`try await mouse.click(x: 240, y: 120)` で移動と左クリック、`try await mouse.move(x: 400, y: 200)` で移動だけを行う。アプリ内のマウスイベントと同じ座標に矢印と輪を描き、OS のポインタは動かさない。各操作後に期待する表示や状態を確認し、結果を読み取れる間を置く
-    - 録画中は contentView を差し替えない。別ウインドウ、システムメニュー、実際のポインタ位置を参照する操作は対象外。必要なときは対象範囲だけをカーソル・クリック表示付きで連続録画できる別の手段を使う
+    - 録画中は contentView を差し替えず、同じウインドウの録画と操作は一つずつ await する。contentView が NSSplitView など子の配置を管理するビューなら、テスト用の通常の NSView で包んでおく。別ウインドウ、システムメニュー、実際のポインタ位置を参照する操作は対象外。必要なときは対象範囲だけをカーソル・クリック表示付きで連続録画できる別の手段を使う
   - Web アプリや管理画面などのブラウザで動く画面は、この SKILL.md と同じディレクトリの `scripts/record-browser.mjs` で撮る。操作を書いた scenario を渡すと、Playwright で操作しながら録画し、H.264 の `.mp4` を書き出す
     - Playwright の `recordVideo` や `page.screencast.start({ path })` では直接録画しない。800px 以内に縮小し、VP8・1Mbps の webm にするので、文字が潰れてカクつく。Claude in Chrome の `gif_creator` など GIF を作る道具も使わない
     - 要るものは Node.js、Playwright 1.61 以上 (`playwright-core` か `playwright`)、Chrome、libx264 入りの ffmpeg。Playwright はカレントディレクトリから解決するので、プロジェクトに入っていればそのディレクトリで実行する。無いか古いときは、リポジトリの外に `npm install --prefix <dir> playwright-core@1.61.1` で入れて、`--playwright <dir>/node_modules/playwright-core` で渡す (playwright-core はブラウザをダウンロードしない)。Chrome が標準の場所に無ければ `--chrome <実行ファイル>` で渡す
