@@ -1,4 +1,6 @@
 import AppKit
+import ScreenCaptureKit
+import Synchronization
 
 // record-macos PID out.mp4 move:40,60 click:526,320 wait:700 click:267,320
 // 座標はタイトルバーを含むウインドウの左上からのポイント。待ち時間はミリ秒。
@@ -63,39 +65,46 @@ func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
 
 // 実ポインタは動かさず、送信したイベントにだけ動画内の矢印と輪を重ねる。
 struct Overlay {
+    let start: Double
     var marks: [(Double, CGPoint, Bool)] = []
 
     mutating func mark(_ point: CGPoint, pressed: Bool = false) {
-        marks.append((Date().timeIntervalSince1970, point, pressed))
+        marks.append((uptime(), point, pressed))
     }
 
-    func export(in dir: URL, size: CGSize, end: Double, cancelled: DispatchSemaphore) throws {
+    @available(macOS 15, *)
+    fileprivate func export(in dir: URL, size: CGSize, endUptime: Double, events: RecordingEvents) throws {
         func run(_ tool: Process) throws {
             try tool.run()
             while tool.isRunning {
-                if cancelled.wait(timeout: .now() + .milliseconds(50)) == .success {
+                Thread.sleep(forTimeInterval: 0.05)
+                if events.cancelled.withLock({ $0 }) {
                     if tool.isRunning { kill(tool.processIdentifier, SIGKILL) }
                     tool.waitUntilExit()
                     throw Failure("書き出しを中断しました")
                 }
             }
         }
-        let movie = dir.appendingPathComponent("capture.mov")
-        // 起動と実際の収録開始には差がある。MOV が作られた時刻を動画の原点とする。
-        guard let start = try movie.resourceValues(forKeys: [.creationDateKey]).creationDate?.timeIntervalSince1970,
-              let first = marks.first, first.0 >= start else { throw Failure("操作前に録画が開始されたことを確認できません") }
-        let probe = Process()
-        let pipe = Pipe()
-        probe.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        probe.arguments = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                           "stream=width,height,duration", "-of", "csv=p=0", movie.path]
-        probe.standardOutput = pipe
-        try run(probe)
-        let info = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ",").compactMap { Double($0) }
-        guard probe.terminationStatus == 0, info.count == 3, info[2] >= end - start - 0.25,
-              [1.0, 2.0].contains(where: { abs(info[0] - size.width * $0) <= 1 && abs(info[1] - size.height * $0) <= 1 })
-        else { throw Failure("録画範囲または長さが不正です") }
+        let movie = dir.appendingPathComponent("capture.mp4")
+        func probeVideo(_ url: URL) throws -> (width: Double, height: Double, duration: Double) {
+            let probe = Process()
+            let pipe = Pipe()
+            probe.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            probe.arguments = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                               "stream=width,height,duration", "-of", "csv=p=0", url.path]
+            probe.standardOutput = pipe
+            try run(probe)
+            let info = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ",").compactMap { Double($0) }
+            guard probe.terminationStatus == 0, info.count == 3 else { throw Failure("動画を確認できません") }
+            return (info[0], info[1], info[2])
+        }
+        let duration = endUptime - start
+        let input = try probeVideo(movie)
+        // 最後の静止区間 (900ms) の末尾に限ってフレーム不足を許容し、最後の絵で補う。
+        guard input.duration >= duration - 0.5,
+              [1.0, 2.0].contains(where: { abs(input.width - size.width * $0) <= 1 && abs(input.height - size.height * $0) <= 1 })
+        else { throw Failure("録画範囲または長さが不正です: \(input)、指定 \(size)、経過 \(duration) 秒") }
 
         var commands = ""
         for (index, mark) in marks.enumerated() {
@@ -138,19 +147,63 @@ struct Overlay {
         let encoder = Process()
         encoder.currentDirectoryURL = dir
         encoder.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        let filter = "[0:v]fps=60,scale=\(Int(size.width)):\(Int(size.height)),sendcmd=f=events.txt[base];" +
+        let filter = "[0:v]fps=60,tpad=stop_mode=clone:stop_duration=0.5,scale=\(Int(size.width)):\(Int(size.height)),sendcmd=f=events.txt[base];" +
             "[base][1:v]overlay@ring=x=-64[marked];[marked][2:v]overlay@pointer=x=-64," +
             "pad=ceil(iw/2)*2:ceil(ih/2)*2"
-        encoder.arguments = ["ffmpeg", "-loglevel", "error", "-nostdin", "-i", "capture.mov",
+        encoder.arguments = ["ffmpeg", "-loglevel", "error", "-xerror", "-nostdin", "-i", "capture.mp4",
                              "-i", "ring.png", "-i", "pointer.png", "-filter_complex", filter,
-                             "-t", String(end - start), "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "demo.mp4"]
+                             "-t", String(duration), "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "demo.mp4"]
         try run(encoder)
-        guard encoder.terminationStatus == 0 else { throw Failure("ffmpeg による動画の書き出しに失敗しました") }
+        guard encoder.terminationStatus == 0,
+              try probeVideo(dir.appendingPathComponent("demo.mp4")).duration >= duration - 0.1 else {
+            throw Failure("ffmpeg による動画の書き出しに失敗しました")
+        }
     }
 }
 
-func record(pid: pid_t, out: URL, steps: [Step]) throws {
-    guard #available(macOS 26, *) else { throw Failure("ウインドウ録画には macOS 26 以上が必要です") }
+@available(macOS 15, *)
+private final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SCStreamDelegate, Sendable {
+    let updates = AsyncThrowingStream<Double, Error>.makeStream()
+    let stopped = Mutex(false)
+    let cancelled = Mutex(false)
+
+    func checkCancellation() throws {
+        if cancelled.withLock({ $0 }) { throw Failure("中断しました") }
+    }
+
+    func timeout() -> Task<Void, Error> {
+        Task {
+            try await Task.sleep(for: .seconds(10))
+            fail(Failure("録画出力の応答がありません"))
+        }
+    }
+
+    func recordingOutputDidStartRecording(_ output: SCRecordingOutput) {
+        updates.continuation.yield(uptime())
+    }
+
+    func recordingOutputDidFinishRecording(_ output: SCRecordingOutput) {
+        stopped.withLock { $0 = true }
+        updates.continuation.finish()
+    }
+
+    func fail(_ error: Error) {
+        stopped.withLock { $0 = true }
+        updates.continuation.finish(throwing: error)
+    }
+
+    func recordingOutput(_ output: SCRecordingOutput, didFailWithError error: Error) {
+        fail(error)
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        fail(error)
+    }
+}
+
+@available(macOS 15, *)
+@MainActor
+func record(pid: pid_t, out: URL, steps: [Step]) async throws {
     let files = FileManager.default
     guard out.pathExtension == "mp4", !files.fileExists(atPath: out.path) else {
         throw Failure("未使用の .mp4 を指定してください")
@@ -160,61 +213,91 @@ func record(pid: pid_t, out: URL, steps: [Step]) throws {
     }
     let target = try Target(pid)
     let bounds = CGRect(origin: .zero, size: target.size)
-    // SIGINT だと動画が保存されないため、開始前に操作時間と前後の余白を見積もる。
-    var seconds = 3.0
-    for step in steps {
-        switch step {
-        case let .move(point, click):
-            guard bounds.contains(point) else { throw Failure("録画範囲外: \(point)") }
-            seconds += click ? 1.9 : 1.1
-        case let .wait(ms): seconds += Double(ms) / 1000
-        }
+    for case let .move(point, _) in steps {
+        guard bounds.contains(point) else { throw Failure("録画範囲外: \(point)") }
     }
-    guard seconds <= 120 else { throw Failure("操作を 120 秒以内に分割してください") }
+    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    guard let window = content.windows.first(where: { $0.windowID == target.id && $0.owningApplication?.processID == pid })
+    else { throw Failure("対象ウインドウを見つけられません") }
     let temp = out.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
     try files.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? files.removeItem(at: temp) }
-    let recorder = Process()
-    recorder.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    // -l の動画に対応しない環境で画面全体を撮らないよう、退避先の範囲を画面隅に限定する。
-    recorder.arguments = ["-x", "-v", "-o", "-V\(Int(ceil(seconds)))", "-l\(target.id)", "-R0,0,8,8",
-                          temp.appendingPathComponent("capture.mov").path]
-    let deadline = uptime() + seconds + 10
-    try recorder.run()
-    // 親だけを中断した場合も子プロセスの収録を止める。
-    let cancelled = DispatchSemaphore(value: 0)
+    let config = SCStreamConfiguration()
+    config.width = Int(bounds.width) & ~1
+    config.height = Int(bounds.height) & ~1
+    config.showsCursor = false
+    config.ignoreShadowsSingleWindow = true
+    config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+    let events = RecordingEvents()
+    let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: config, delegate: events)
+    let file = SCRecordingOutputConfiguration()
+    file.outputFileType = .mp4
+    file.outputURL = temp.appendingPathComponent("capture.mp4")
+    let output = SCRecordingOutput(configuration: file, delegate: events)
+    try stream.addRecordingOutput(output)
     let signals = [SIGINT, SIGTERM].map { number in
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
         signal(number, SIG_IGN)
-        source.setEventHandler { cancelled.signal() }
+        source.setEventHandler { @Sendable in
+            events.cancelled.withLock { $0 = true }
+            events.fail(Failure("中断しました"))
+        }
         source.resume()
         return source
     }
-    defer {
-        signals.forEach { $0.cancel() }
-        if recorder.isRunning {
-            kill(recorder.processIdentifier, SIGKILL)
-            recorder.waitUntilExit()
-        }
+    defer { signals.forEach { $0.cancel() } }
+    try await stream.startCapture()
+    var iterator = events.updates.stream.makeAsyncIterator()
+    let overlay: Overlay
+    let end: Double
+    do {
+        // 出力の開始通知が来るまでは、対象アプリを操作しない。
+        let timeout = events.timeout()
+        defer { timeout.cancel() }
+        guard let start = try await iterator.next() else { throw Failure("録画を開始できません") }
+        timeout.cancel()
+        overlay = try await operate(target, steps, start: start, events: events)
+        end = uptime()
+        try stream.removeRecordingOutput(output)
+        let finishTimeout = events.timeout()
+        defer { finishTimeout.cancel() }
+        _ = try await iterator.next()
+    } catch {
+        try? await stream.stopCapture()
+        throw error
     }
+    try await stream.stopCapture()
+    try events.checkCancellation()
+    try overlay.export(in: temp, size: target.size, endUptime: end, events: events)
+    let result = temp.appendingPathComponent("demo.mp4")
+    try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: result.path)
+    try events.checkCancellation()
+    try files.moveItem(at: result, to: out)
+}
+
+@available(macOS 15, *)
+@MainActor
+private func operate(_ target: Target, _ steps: [Step], start: Double, events: RecordingEvents) async throws -> Overlay {
+    let pid = target.pid
+    let bounds = CGRect(origin: .zero, size: target.size)
     func check() throws {
-        guard cancelled.wait(timeout: .now()) == .timedOut, recorder.isRunning,
+        guard !events.stopped.withLock({ $0 }),
               try Target(pid) == target else { throw Failure("録画中断またはウインドウの変更") }
     }
-    func pause(_ ms: Int) throws {
+    func pause(_ ms: Int) async throws {
         let end = uptime() + Double(ms) / 1000
         while uptime() < end {
             try check()
-            Thread.sleep(forTimeInterval: max(0, min(0.05, end - uptime())))
+            try await Task.sleep(for: .seconds(max(0, min(0.05, end - uptime()))))
         }
     }
     var cursor = CGPoint(x: min(48, bounds.midX), y: min(60, bounds.midY))
-    var overlay = Overlay()
-    try pause(1200)
+    var overlay = Overlay(start: start)
+    try await pause(700)
     overlay.mark(cursor)
     for step in steps {
         switch step {
-        case let .wait(ms): try pause(ms)
+        case let .wait(ms): try await pause(ms)
         case let .move(point, click):
             let dx = point.x - cursor.x, dy = point.y - cursor.y
             let duration = max(0.5, min(1, hypot(dx, dy) / 700))
@@ -227,34 +310,25 @@ func record(pid: pid_t, out: URL, steps: [Step]) throws {
                 try target.event(.mouseMoved, at: here).postToPid(pid)
                 overlay.mark(here)
                 if t == 1 { break }
-                usleep(16000)
+                try await Task.sleep(for: .milliseconds(16))
             }
             cursor = point
             if click {
-                try pause(240)
+                try await pause(240)
                 let down = try target.event(.leftMouseDown, at: point)
                 let up = try target.event(.leftMouseUp, at: point)
                 try check()
                 down.postToPid(pid)
                 up.postToPid(pid)
                 overlay.mark(point, pressed: true)
-                try pause(510)
+                try await pause(510)
                 overlay.mark(point)
             }
         }
     }
-    try pause(900)
-    let end = Date().timeIntervalSince1970
-    while recorder.isRunning {
-        guard cancelled.wait(timeout: .now()) == .timedOut, uptime() < deadline else { throw Failure("録画が終了しません") }
-        usleep(50000)
-    }
-    guard recorder.terminationStatus == 0 else { throw Failure("screencapture が失敗しました") }
-    try overlay.export(in: temp, size: target.size, end: end, cancelled: cancelled)
-    let result = temp.appendingPathComponent("demo.mp4")
-    try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: result.path)
-    guard cancelled.wait(timeout: .now()) == .timedOut else { throw Failure("中断しました") }
-    try files.moveItem(at: result, to: out)
+    try await pause(900)
+    try check()
+    return overlay
 }
 
 do {
@@ -262,7 +336,8 @@ do {
     guard args.count >= 4, let pid = pid_t(args[1]), pid > 0 else {
         throw Failure("使い方: record-macos PID out.mp4 click:526,320 wait:700 click:267,320")
     }
-    try record(pid: pid, out: URL(fileURLWithPath: args[2]), steps: args.dropFirst(3).map(Step.init))
+    guard #available(macOS 15, *) else { throw Failure("macOS 15 以上が必要です") }
+    try await record(pid: pid, out: URL(fileURLWithPath: args[2]), steps: args.dropFirst(3).map(Step.init))
 } catch {
     FileHandle.standardError.write(Data("\(error)\n".utf8))
     exit(1)

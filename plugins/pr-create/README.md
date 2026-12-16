@@ -18,7 +18,7 @@ PR を作成するときに使う skill 群。PR 本文をどの構成で書く�
 
 - **gh (`--attach` に対応した版)**: 撮影した画像・動画と、PNG に書き出した図の添付に使う (`pr-screenshots` / `pr-diagrams`)。使えない (gh が古い・GitHub MCP で PR を作る等) ときは、ファイルをユーザーに送って添付を依頼する。
 - **Chrome (または Chromium) と Node.js 22.13 以上 (`npx`)**: mermaid-cli での描画の確認と、SVG / HTML の図の PNG への書き出しに使う (`pr-diagrams`)。
-- **録画の手段**: iOS シミュレータは `xcrun simctl`、Android エミュレータは `adb`、macOS アプリは macOS 26 以上・標準の `screencapture`・Swift・画面収録とアクセシビリティの許可、ブラウザで動く画面は同梱の `scripts/record-browser.mjs` と、それが使う Playwright 1.61 以上・Chrome (`pr-screenshots`)。
+- **録画の手段**: iOS シミュレータは `xcrun simctl`、Android エミュレータは `adb`、macOS アプリは macOS 15 以上・ScreenCaptureKit・Swift 6・画面収録とアクセシビリティの許可、ブラウザで動く画面は同梱の `scripts/record-browser.mjs` と、それが使う Playwright 1.61 以上・Chrome (`pr-screenshots`)。
 - **ffmpeg**: ブラウザと macOS アプリの録画 (libx264 入りが要る。macOS では ffprobe も使う) と、動画がサイズの上限を超えるときの再エンコードに使う (`pr-screenshots`)。再エンコードだけなら、macOS では代わりに標準の `avconvert` も使える。
 
 ## 利用方法 (ローカル Claude Code)
@@ -55,7 +55,7 @@ claude --plugin-dir plugins/pr-create
 
 ### macOS の録画例を試す
 
-起動済みのアプリはそのまま録画できる。収録は別プロセスで行い、実マウスは動かさない。[操作と座標の指定方法](skills/pr-screenshots/SKILL.md)を確認する。
+起動済みのアプリはそのまま録画できる。対象ウインドウだけを別プロセスで収録する。実マウスは動かさず、送信した座標と時刻から動画に矢印と輪を描く。[操作と座標の指定方法](skills/pr-screenshots/SKILL.md)を確認する。
 
 以下は背面で操作できる独立したカウンターの例。カウンターに録画用のコードは含まれない。このディレクトリでビルドし、右の「1 を追加」と左の「リセット」を外からクリックする。
 
@@ -68,20 +68,20 @@ swiftc skills/pr-screenshots/scripts/record-macos.swift -o "$out/record"
 ```bash
 "$out/Counter" &
 pid=$!
-sleep 1
+sleep 1.5
 "$out/record" "$pid" "$out/demo.mp4" click:526,320 wait:700 click:267,320 &&
   echo "$out/demo.mp4"
 ```
 
 動画で矢印が移動し、両方のクリック位置に輪が出て、値が 0 → 1 → 0 に変わることを確認する。
 
-同じカウンターで録画の中断も試せる。最初のクリック後の待機中に子プロセスの録画だけを止める。録画コマンドが失敗し、出力ファイルが残らず、値が 1 のままであることを確認する。
+同じカウンターで録画の中断も試せる。最初のクリック後の待機中に録画プロセスに終了を要求する。録画コマンドが失敗し、出力ファイルが残らず、値が 1 のままであることを確認する。
 
 ```bash
 "$out/record" "$pid" "$out/abort.mp4" click:526,320 wait:3000 click:267,320 &
 runner=$!
 sleep 3.2
-child=$(pgrep -P "$runner" -x screencapture) && kill -INT "$child"
+kill -TERM "$runner"
 wait "$runner"
 ```
 
