@@ -15,7 +15,7 @@ final class RecordingContainer: NSView {
 @available(macOS 15, *)
 @MainActor
 func recordWindow(_ window: NSWindow, to url: URL,
-                  actions: (DemoMouse) async throws -> Void) async throws {
+                  actions: @escaping @MainActor @Sendable (DemoMouse) async throws -> Void) async throws {
     guard url.isFileURL, url.pathExtension == "mp4", !FileManager.default.fileExists(atPath: url.path) else {
         throw RecordingError.invalidOutput
     }
@@ -58,13 +58,27 @@ func recordWindow(_ window: NSWindow, to url: URL,
     do {
         var iterator = events.updates.stream.makeAsyncIterator()
         guard try await iterator.next() != nil else { throw RecordingError.interrupted }
-        try await Task.sleep(for: .milliseconds(700))
-        try await actions(mouse)
-        try await Task.sleep(for: .seconds(1))
-        try stream.removeRecordingOutput(output)
-        // ファイルが閉じられる前にテストアプリを終了すると末尾が欠ける。
-        _ = try await iterator.next()
-        try Task.checkCancellation()
+        // 録画の中断が先なら、ファイルを閉じる操作で原因を上書きせず、以降の操作をキャンセルする。
+        enum Completion { case actions, recording }
+        let updates = events.updates.stream
+        try await withThrowingTaskGroup(of: Completion.self) { group in
+            group.addTask {
+                for try await _ in updates {}
+                return .recording
+            }
+            group.addTask {
+                try await Task.sleep(for: .milliseconds(700))
+                try await actions(mouse)
+                try await Task.sleep(for: .seconds(1))
+                return .actions
+            }
+            guard try await group.next() == .actions else { throw RecordingError.interrupted }
+            try Task.checkCancellation()
+            try stream.removeRecordingOutput(output)
+            // ファイルが閉じられる前にテストアプリを終了すると末尾が欠ける。
+            try await group.waitForAll()
+            try Task.checkCancellation()
+        }
     } catch {
         try? await stream.stopCapture()
         throw error
@@ -125,6 +139,7 @@ final class DemoMouse: NSView {
     }
 
     private func event(_ type: NSEvent.EventType) throws -> NSEvent {
+        try Task.checkCancellation()
         guard let window, window.isVisible, bounds.contains(point),
               let event = NSEvent.mouseEvent(with: type, location: convert(point, to: nil),
                                              modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
