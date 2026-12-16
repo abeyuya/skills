@@ -10,6 +10,8 @@ description: UI の変更を含む作業で、UI を変更する前 (before の�
   - 影響を受ける画面は撮影する。before は PR の分岐元 (ベースブランチとの merge-base) のコード、after は PR のブランチのコードで、同じ画面・同じ状態を撮って並べる。並べ方は PR テンプレートに形式があればその形式、無ければ [フォールバックのテンプレート](../pr-template/assets/pull_request_template.md) の `## 動作確認スクリーンショット` のコメントの形式 (before / after の表と、新しい画面の before の書き方) にする
   - 撮影できなかった画面があれば、その画面名と理由を書く
 - 動き・アニメーション・画面遷移、ホバーやスクロールなどの操作に伴う変化は、スクリーンショットでは確認しにくいので、before / after の動画を撮る。以下の撮影・保存・添付の規則は動画にも同じように適用する
+  - before / after とウォークスルーは、実際に UI を操作しながら連続録画する。静止画の連結や、モデルの値や画面を直接切り替えただけの動画で代用しない
+  - マウスで操作する画面では、カーソルが対象まで滑らかに移動し、着いてから一拍置き、クリック位置に輪が出るようにする。キーボードや CLI で行った操作にはクリックを描かず、何をしたかを動画の前に書く
   - 形式は `.mp4` / `.mov` / `.webm`。H.264 の `.mp4` が最も互換性が高い。GIF にはしない (コマが落ちて色も減るうえ、プレーヤーで止めたり戻したりできない)
   - サイズの上限は無料プランのリポジトリで 10MB、有料プランで 100MB。超えるときは、確認したい操作の範囲に絞って撮り直すか、長辺 1280px 以下に縮めて再エンコードする (例: `ffmpeg -i in.mov -vf "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2" -c:v libx264 -pix_fmt yuv420p -crf 28 -an out.mp4`。`min()` は元が小さい動画を拡大しないため)。ffmpeg が無い macOS では `avconvert -s in.mov -p Preset1280x720 -o out.mp4` を使う
   - 録画時間の上限 (Android の 180 秒など) を超える操作は、先に操作のまとまりごとに分けてから撮る
@@ -17,6 +19,10 @@ description: UI の変更を含む作業で、UI を変更する前 (before の�
     - バックグラウンドで始めるときは、出力を切り離して `nohup <録画のコマンド> >/dev/null 2>&1 & echo $! > <pid ファイル>` の形にする (切り離さないと、ツールの呼び出しが返らなくなる)。録画のプロセスが終わるのは `for i in $(seq <上限の秒数>); do kill -0 "$(cat <pid ファイル>)" 2>/dev/null || break; sleep 1; done` で待つ。上限までに終わらなければ `kill -KILL "$(cat <pid ファイル>)"` で止め、途中のファイルは消して、撮れなかった旨を報告する
     - iOS シミュレータは `xcrun simctl io booted recordVideo --codec=h264 <path>.mov` を上の形で始め、操作を終えたら `kill -INT "$(cat <pid ファイル>)"` で止める (ほかの simctl のプロセスを巻き込まないよう、録画のプロセスだけに送る)。SIGINT 以外で止めるとファイルが書き終わらずに壊れるので、上限 30 秒で終わるのを待ってから使う。QuickTime 形式で書き出されるので拡張子は `.mov`
     - Android エミュレータは `adb shell screenrecord --time-limit <秒> /sdcard/<name>.mp4` に操作に要る秒数を指定して上の形で始め、その間に操作する。`<秒>` + 10 秒を上限に終わるのを待ってから取り出す (adb を強制終了すると mp4 が壊れることがある)。既定は 180 秒で、Android の版によってはそれが上限 (上限を超える値を渡すと録画されない)。`adb pull` で取り出し、端末側のファイルは消す
+  - macOS アプリの単一ウインドウは [WindowRecording.swift](scripts/WindowRecording.swift) をテスト用アプリに加えて撮る。macOS 15 以上、Swift 6、画面収録の許可が要る。ScreenCaptureKit で対象ウインドウだけを最大 60fps の H.264 MP4 に録画する
+    - [実行例](examples/Counter.swift) のように NSApp.run() 中、テストデータで開いた固定サイズの NSWindow を MainActor から `try await recordWindow(window, to: url) { mouse in … }` に渡す。出力はリポジトリ外の未使用の `.mp4` パスにする。完了まで待ち、失敗した場合は途中のファイルを使わない
+    - contentView の左上を原点に、右・下への距離をポイントで指定する。`try await mouse.click(x: 240, y: 120)` で移動と左クリック、`try await mouse.move(x: 400, y: 200)` で移動だけを行う。アプリ内のマウスイベントと同じ座標に矢印と輪を描き、OS のポインタは動かさない。各操作後に期待する表示や状態を確認し、結果を読み取れる間を置く
+    - 録画中は contentView を差し替えない。別ウインドウ、システムメニュー、実際のポインタ位置を参照する操作は対象外。必要なときは対象範囲だけをカーソル・クリック表示付きで連続録画できる別の手段を使う
   - Web アプリや管理画面などのブラウザで動く画面は、この SKILL.md と同じディレクトリの `scripts/record-browser.mjs` で撮る。操作を書いた scenario を渡すと、Playwright で操作しながら録画し、H.264 の `.mp4` を書き出す
     - Playwright の `recordVideo` や `page.screencast.start({ path })` では直接録画しない。800px 以内に縮小し、VP8・1Mbps の webm にするので、文字が潰れてカクつく。Claude in Chrome の `gif_creator` など GIF を作る道具も使わない
     - 要るものは Node.js、Playwright 1.61 以上 (`playwright-core` か `playwright`)、Chrome、libx264 入りの ffmpeg。Playwright はカレントディレクトリから解決するので、プロジェクトに入っていればそのディレクトリで実行する。無いか古いときは、リポジトリの外に `npm install --prefix <dir> playwright-core@1.61.1` で入れて、`--playwright <dir>/node_modules/playwright-core` で渡す (playwright-core はブラウザをダウンロードしない)。Chrome が標準の場所に無ければ `--chrome <実行ファイル>` で渡す
@@ -24,8 +30,9 @@ description: UI の変更を含む作業で、UI を変更する前 (before の�
     - 操作は locator (`page.locator` / `page.getByRole` など) のメソッドで書く。スクリプトがカーソルを描き、locator の操作の前に対象まで滑らかに動かす (対象が画面の外なら先に滑らかにスクロールし、クリックには波紋を出す)。`page.click(<selector>)` や ElementHandle の操作で書くと、カーソルが目標へ一瞬で移り、紙芝居に見える。locator の操作は 1 つずつ `await` する (locator の操作どうしを `Promise.all` で並行させると、後から始まった操作ではカーソルが滑らない)
     - 見る人が追える速さで操作する。入力は `locator.pressSequentially(<文字列>, { delay: 80 })` で 1 文字ずつ打ち、対象を決めずにスクロールするときは scenario に渡される `scroll(<px>)` を使い、結果が出たら `pause(1000)` で見せる
     - `node <SKILL.md のディレクトリ>/scripts/record-browser.mjs --scenario <scenario.mjs> --out <path>.mp4` で撮る (既定は 1280x800・60fps)。バックグラウンドにせず、終わるのを待つ。成否は終了コードで判断する (失敗すると 1。録画を始めた後の失敗では書きかけの mp4 を消すが、始める前の失敗では前回撮った同名の mp4 が残る)。エラーを見て scenario を直し、撮り直す
-    - 撮れたら、動画の秒数を `ffprobe -v error -show_entries format=duration -of csv=p=0 <path>.mp4` で取り、`ffmpeg -i <path>.mp4 -vf "fps=9/<秒数>,scale=640:-2,tile=3x3" -frames:v 1 <コマ割り>.png` で 9 コマを並べた画像を作って、意図した画面と操作が写っているかを見る
-  - 録画できないときは、スクリーンショットを撮り、動きの違いを文章で補う
+  - どの方式でも、添付する最終ファイルを確認する。等速で再生するか、次の方法でコマを抜き出す。動画の秒数を `ffprobe -v error -show_entries format=duration -of csv=p=0 <path>.mp4` で取り、`ffmpeg -i <path>.mp4 -vf "fps=9/<秒数>,scale=640:-2,tile=3x3" -frames:v 1 <コマ割り>.png` で 9 コマを並べた画像を作って、意図した画面と操作が写っているかを見る
+    - 全体の抜き出しだけでは短い移動やクリックを見落とす。マウス操作は等速再生か、操作前後の連続コマ (例: `ffmpeg -ss <移動開始秒> -i <path>.mp4 -vf "fps=12,scale=480:-2,tile=4x5" -frames:v 1 <操作>.png`) でも確認する。矢印の移動、クリックの輪、操作結果を追えなければ撮り直す
+  - 必要な操作を録画できないときは、スクリーンショットを撮り、録画できなかった理由と動きの違いを文章で補う
 - 新しい画面・新機能 (画面を伴うもの) を実装する PR では、その機能を一通り操作するウォークスルーの動画を撮って添付する。before / after のスクリーンショットとは別に撮る (静止画では操作の流れが分からないため)
   - 既存の画面に新しい機能を足す PR も対象にする。その画面の before / after に加えて撮る
   - 画面を開くところから、入力・操作、結果の表示までを 1 本にまとめる。エラー時の表示などの主な分岐も含める
