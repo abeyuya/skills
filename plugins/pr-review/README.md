@@ -51,7 +51,7 @@ run-pr-review / run-local-review    (caller のコンテキスト)
 3. `.claude/CLAUDE.md` — Claude Code 全般向けの fallback (`.claude/` 配下に置く流儀)
 4. `CLAUDE.md` — Claude Code 全般向けの fallback (リポジトリ root に置く流儀)
 
-**PR のレビューでは base ブランチ側の内容を読む** (`run-local-review` は作業ツリーを読む)。PR が指示ファイルを新設・編集・移動・削除しても、その PR 自身のレビューには効かず、マージ後の PR から効く。レビュー対象の作成者が、同じ PR でレビュー方針やエスカレーション基準を緩めることを防ぐため。書き換えた方針を試すときは、マージ前に `run-local-review` を実行する。
+**PR のレビューでは base ブランチ側の内容を読む** (`run-local-review` は作業ツリーを読む)。PR が指示ファイルを新設・編集・移動・削除しても、その PR 自身のレビューには効かず、マージ後の PR から効く。レビュー対象の作成者が、同じ PR でレビュー方針やエスカレーション基準を緩めることを防ぐため。指示ファイルを変える PR には、その旨を総括に 1 文載せる。書き換えた方針を試すときは、マージ前に `run-local-review` を実行する。
 
 個別ファイルパスを skill 引数で渡す方式は持たない。Claude Code 全般指示が `.claude/CLAUDE.md` と `CLAUDE.md` の両方に存在する場合は `.claude/CLAUDE.md` のみが採用される (連結はしない)。
 
