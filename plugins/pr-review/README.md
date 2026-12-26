@@ -114,7 +114,7 @@ Payload (caller が渡す JSON 相当) の概要:
 - `commit_id` (string, 任意): head commit の SHA。force-push / rebase での行ズレ防止に推奨。CI が「head SHA に対するレビューか」を review の `commit_id` で判定する運用では常に渡す。
 - `label_counts` (object, 任意): ラベル別指摘件数 (`{"must":1,"should":2,...}`)。機械可読サマリ行の件数の正典値になる。省略時は `comments[]` の先頭ラベルから skill 側が集計する。
 
-詳細なスキーマ・呼び出し経路 (Skill ツール経由 / prompt 経由) は [`skills/post-pr-review/SKILL.md`](skills/post-pr-review/SKILL.md#入力) を参照。インライン指摘本文の規約 (`[must]` / `[should]` 等の重要度ラベル) は本 skill では規定せず caller のレビュー方針に従う想定で、当 plugin 既定の体裁は `/pr-review-style-reference` を参考にできる。
+詳細なスキーマと呼び出し例は [`references/payload-schema.md`](skills/post-pr-review/references/payload-schema.md) を参照。インライン指摘本文の規約 (`[must]` / `[should]` 等の重要度ラベル) は本 skill では規定せず caller のレビュー方針に従う想定で、当 plugin 既定の体裁は `/pr-review-style-reference` を参考にできる。
 
 ## 機械可読サマリ行 (CI からの機械判定)
 
@@ -128,7 +128,7 @@ Payload (caller が渡す JSON 相当) の概要:
 - 挿入位置は AI 自動投稿マーカーの直後 (区切り線 `---` の前) に固定。キーは 6 つを固定順で常に全出力し、値は 0 以上の整数。
 - 件数の正典は caller から渡される `label_counts`。`run-pr-review` 経路では `compose-review` が **`MAX_INLINE_COMMENTS` で省略した指摘も含めた** 件数を算出するため常に正確。`label_counts` が無い場合は `post-pr-review` が `comments[]` の先頭ラベルから集計する (省略分は数えられないため個々の件数は実際より小さくなりうる。安全側に倒れるのは **「`must=0` かつ `should=0`」という複合条件**のみで、`should` 単独では倒れない — 例えば `MAX_INLINE_COMMENTS=1` で `[must]` 1 件 + `[should]` 2 件なら結果は `must=1 should=0` になるため、`should` 単独の条件を組むと実在する should 指摘を「なし」と扱ってしまう)。
 - 標準 5 ラベル以外 / ラベル無しの指摘は `other` に合算する。ラベル体系を独自定義している caller は、`label_counts` で標準ラベルへマッピングして渡す (でなければ CI 側の合格条件に `other=0` も加える)。
-- CI が「PR の現在の head SHA に対するレビューか」を判定する場合は review の `commit_id` を head SHA と比較する。`post-pr-review` は `COMMIT_ID` が渡されたときだけ `commit_id` を送るため (未指定時は GitHub が投稿時点の最新 commit を採用)、`run-pr-review` 経路では常に付く。
+- CI が「PR の現在の head SHA に対するレビューか」を判定する場合は review の `commit_id` を head SHA と比較する。`run-pr-review` 経路では必ず付く。`post-pr-review` に Payload を直接渡す場合は `commit_id` を常に含める (無いと GitHub が投稿時点の最新 commit を採用する)。
 - caller が `EXTERNAL_REVIEW` を渡した場合、サマリ行の直後に **外部レビュー行** も 1 行埋め込まれる。こちらは「レビュー体制が健全だったか (外部レビューを併用できたか / 縮退したか)」を機械判定するための行で、`run-pr-review` 経路では常に付く。
 
   ```

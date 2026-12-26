@@ -24,76 +24,7 @@ description: 'PR レビュー結果を1つの Review として GitHub に投稿�
   - **`HANDOFF_PATH`** (`run-pr-review` 経由): `compose-review` が PR モードで書き出した完成 JSON の絶対パス。中身を読み上げたり書き写したりせず、手順 1 のスクリプトにパスのまま渡す。併せて次を受け取る:
     - `COMMIT_ID`: 投稿先の head SHA。JSON の `commit_id` と違えばスクリプトが投稿を止める。
     - `DELEGATION_ID` (任意): 委譲依頼の UUID。スクリプトが `body` の末尾に識別マーカーを 1 行付ける。
-  - **Payload** (人手 / 外部システムから直接): 下記のスキーマ。
-
-### Payload スキーマ (公開インターフェース)
-
-後方互換性に注意して変更する (キー追加は可、既存キーの削除 / 型変更 / 必須化はインターフェース変更扱い)。
-
-```ts
-type ReviewPayload = {
-  body: string;                // 必須。総括コメント本文 (Markdown 可)。指摘なし時も「特に指摘なし」相当の本文を入れる。
-  event: "COMMENT";            // 必須。リテラル固定。
-  comments: ReviewComment[];   // 必須。空配列 ([]) 可。
-  commit_id?: string;          // 任意。head commit の SHA。force-push / rebase での行ズレ防止に推奨。省略時は GitHub 側で最新 commit を採用。
-  label_counts?: Record<string, number>; // 任意。ラベル別指摘件数の正典値 (prompt 経由では `LABEL_COUNTS`)。渡されれば機械可読サマリ行の集計に優先採用される。詳細は `references/machine-readable-lines.md`。
-  external_review?: {          // 任意。レビュー生成側が外部レビュースキルを併用したかの記録 (prompt 経由では `EXTERNAL_REVIEW`、1 行の JSON)。渡されれば `AI-REVIEW-EXTERNAL` 行として body に埋め込む。詳細は `references/machine-readable-lines.md`。
-    skill: string;             // 併用した外部レビュースキル名。未併用は "none"。
-    mode: string | null;       // "agent" / "partial" / "inline" / "empty" / "external" / null。
-    verify_degraded?: boolean | null;
-    finders?: number | null;
-    finders_expected?: number | null;
-    findings?: number;
-    omitted?: number;          // 外部スキル側で件数上限により落とされた指摘数。
-  };
-  escalation?: {               // 任意。レビュー生成側が「この PR は人にエスカレーションすべき」と判定したかの記録 (prompt 経由では `ESCALATION`、1 行の JSON)。渡されれば `AI-REVIEW-ESCALATE` 行として body に埋め込む。詳細は `references/machine-readable-lines.md`。
-    escalate: boolean;         // true / false。
-    reasons?: string[];        // 理由の配列 (人間向け本文)。本行には件数だけを載せ、本文は載せない。
-  };
-};
-
-type ReviewComment =
-  | {                          // 単一行コメント
-      path: string;            // 必須。リポジトリ root からの相対パス。
-      line: number;            // 必須。1-based。
-      side: "RIGHT" | "LEFT";  // 必須。新ファイル側 (RIGHT) / 旧ファイル側 (LEFT)。通常 "RIGHT"。
-      body: string;            // 必須。本文 (重要度ラベル等は caller の方針に従う)。
-    }
-  | {                          // 複数行範囲コメント
-      path: string;
-      start_line: number;      // 必須。範囲開始行。`line` より前の行であること。
-      start_side: "RIGHT" | "LEFT"; // 必須。
-      line: number;            // 必須。範囲終了行。
-      side: "RIGHT" | "LEFT";  // 必須。
-      body: string;            // 必須。
-    };
-```
-
-- `commit_id` は常に渡すことを勧める。省略すると GitHub が投稿時点の最新 commit を採用し、force-push と競合したときに行がずれ、「head SHA に対するレビューか」を review の `commit_id` で見る CI の照合も不確実になる。
-- `label_counts` / `external_review` / `escalation` は prompt では **1 行の JSON** で渡す (折り返すと後続行が別 key として解釈され parse が壊れる)。key と値の区切りは `:` / `=` のどちらでもよい。
-
-最小例:
-
-```
-post-pr-review skill を呼んでください。
-
-OWNER: octocat
-REPO: hello-world
-PR_NUMBER: 42
-COMMIT_ID: 9f8e7d6c1a2b3c4d5e6f7890abcdef1234567890
-LABEL_COUNTS: {"must":0,"should":1,"nit":0,"question":0,"pre_existing":0,"other":0}
-
-body: |
-  ## 総合判断
-  概ね問題なし。下記 1 点のみ確認お願いします。
-
-event: COMMENT
-comments:
-  - path: src/example.ts
-    line: 42
-    side: RIGHT
-    body: "[should] ここの処理は null チェックが抜けています。"
-```
+  - **Payload** (人手 / 外部システムから直接): スキーマと例は [`references/payload-schema.md`](references/payload-schema.md)。この経路のときだけ読む。
 
 ## 手順
 
@@ -109,14 +40,14 @@ comments:
 
 - **Payload を受け取った場合**:
   1. `bash '<SKILL.md と同じディレクトリ>/scripts/build-review-payload.sh' --init` を実行する。stdout の 1 行が入力ファイルのパス (一意で未作成なので、`Write` の前に `Read` は要らない)。
-  2. 受け取った Payload を 1 つの JSON object にして、`Write` ツールでそのパスに書く (`heredoc` や `cat` リダイレクトは使わない)。キーは上記スキーマと同じで、渡されなかった任意キーは省く。`label_counts` / `external_review` / `escalation` は受け取った 1 行 JSON を文字列のまま入れてよい。**壊れた値を直したり省いたりしない** (parse 可否と異常時の扱いはスクリプトが判定する)。
+  2. 受け取った Payload を 1 つの JSON object にして、`Write` ツールでそのパスに書く (`heredoc` や `cat` リダイレクトは使わない)。キーは `references/payload-schema.md` と同じで、渡されなかった任意キーは省く。`label_counts` / `external_review` / `escalation` は受け取った 1 行 JSON を文字列のまま入れてよい。**壊れた値を直したり省いたりしない** (parse 可否と異常時の扱いはスクリプトが判定する)。
   3. `bash '<SKILL.md と同じディレクトリ>/scripts/build-review-payload.sh' '<1 のパス>'` を実行する。
 
 結果の扱い (どちらの場合も同じ):
 
 - **exit 0**: stdout に報告 JSON が 1 行出る (`payload_path` / `counts` / `counts_source` / `lines` / `warnings`。スキーマはスクリプト冒頭のコメント)。
   - `payload_path` の `payload.json` が GitHub へ送る最終 Payload (`{commit_id?, body, event: "COMMENT", comments}`)。**この内容を手で編集しない**。
-  - **`warnings[]` の各要素は caller への報告に 1 行ずつ転記する** (投稿は止めない)。`action` は `missing` (`compose-review` の必須キーが無かった) / `fallback_to_comments` (`LABEL_COUNTS` を無視して `comments[]` 集計にした) / `line_omitted` (その入力の機械可読行を省略した) / `reasons_zeroed` (`reasons` が配列でなく `reasons=0` にした) / `forced_comment` (`event` を `COMMENT` に固定した) / `commit_id_dropped` (`commit_id` が文字列でないため含めなかった)。
+  - **`warnings[]` の各要素は caller への報告に 1 行ずつ転記する** (投稿は止めない)。
 - **exit 2** (入力不正): `payload.json` は書かれない。投稿せず、stderr のメッセージを caller に報告して停止する。
 
 ### 2. CHANNEL に応じて「1 つの Review」として投稿する

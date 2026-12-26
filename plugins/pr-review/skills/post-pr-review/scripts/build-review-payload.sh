@@ -122,9 +122,10 @@ case $1 in
       elif .mode != "pr" then "mode が \"pr\" でない: \(.mode | tojson)"
       elif $commit_id != "" and .commit_id != null and .commit_id != "" and .commit_id != $commit_id
         then "レビューした head (\(.commit_id)) が COMMIT_ID (\($commit_id)) と違う"
+      # 共通の検査より先に見る (マーカーを連結すると null の body も文字列になり、欠落を検出できない)
+      elif (.body | type) != "string" then "body が string でない"
       else "" end' "$handoff")" || die "HANDOFF_PATH の検証に失敗: $handoff"
     [ -z "$handoff_error" ] || die "$handoff_error"
-    jq -e '.body | type == "string"' "$handoff" >/dev/null || die "body が string でない"
     handoff_warnings="$(jq -c --arg commit_id "$commit_id" '
       def missing($k; $input; $effect):
         if .[$k] == null or .[$k] == "" then [{input: $input, action: "missing", reason: "compose-review の JSON に \($k) が無い (\($effect))"}] else [] end;

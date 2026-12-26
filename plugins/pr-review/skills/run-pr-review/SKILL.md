@@ -16,11 +16,9 @@ PR レビュー一式 (PR 情報取得 → `compose-review` でレビュー本�
 - `THREAD_RESOLVE_SCOPE`: `resolve-pr-threads` に渡す resolve 範囲。`all` / `own` / `none`。省略時は `all`。
 - `SELF_LOGIN` (任意, `THREAD_RESOLVE_SCOPE=own` 時): 自身を判定するための `author.login`。caller が判明していれば渡す。Step 5 で `resolve-pr-threads` に転送される。
 - `EXPECTED_HEAD_SHA` (任意): 委譲元が確定したレビュー対象の 40 桁小文字 hex SHA。指定時は Step 2 と投稿直前に API の現 head と照合する。不一致なら投稿・resolve をせず停止する。
-- `DELEGATION_ID` (任意): 委譲依頼の小文字 UUID。指定時は `post-pr-review` が Review 本文に識別マーカーを付ける。`EXPECTED_HEAD_SHA` と組にして渡す。不正な形式や片方だけの指定は API 書き込み前にエラー停止する。両方未指定なら従来の手順を使う。
+- `DELEGATION_ID` (任意): 委譲依頼の小文字 UUID (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)。指定時は `post-pr-review` が Review 本文に識別マーカーを付ける。`EXPECTED_HEAD_SHA` と組にして渡す。2 つの形式と組は最初に検証し、不正な形式や片方だけの指定はエラー停止する。両方未指定なら従来の手順を使う。
 
 ## 手順
-
-`EXPECTED_HEAD_SHA` / `DELEGATION_ID` が渡された場合は上記の形式と組を先に検証する。依頼 ID は `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` と一致する値だけを受け付ける。
 
 ### Step 1. PR 識別情報と GitHub アクセスチャネルを確定する
 
@@ -83,7 +81,7 @@ caller から渡されていればそれを使う。未指定なら現在のブ�
 
 ### Step 2. PR 状態と context を取得する
 
-`EXPECTED_HEAD_SHA` 指定時は、以下の PR メタ情報の head SHA と一致することを先に確認する。不一致・取得不能なら Step 3〜5 を行わず Step 6 へ進む (以降の照合でも、`EXPECTED_HEAD_SHA` 指定時は SHA を取り直して依頼対象を変えることはしない)。
+`EXPECTED_HEAD_SHA` 指定時は、以下の PR メタ情報の head SHA と一致することを先に確認する。不一致・取得不能なら Step 3〜5 を行わず Step 6 へ進む。
 
 本 step の取得はすべて Step 1 で確定した `CHANNEL` の経路で行う。cwd の git remote と PR の所属リポジトリが異なる場合 (ドッグフーディングや別リポジトリ向け caller) に意図しない PR を参照しないよう、対象リポジトリは常に明示する: `CHANNEL=gh` では Step 1 で確定した `OWNER`/`REPO` を `--repo <OWNER>/<REPO>` で必ず明示し (`gh api graphql` は除く)、`CHANNEL=gh-rest` では `gh api repos/<OWNER>/<REPO>/...` のパスに含め、`CHANNEL=mcp` では各ツールの必須引数 `owner` / `repo` に Step 1 の値を渡す (引数が必須なので明示が内在化される)。
 
@@ -129,7 +127,7 @@ CI_FAILURE_CONTEXT=<Step 2 で組み立てたテキスト>
 
 #### 戻った後
 
-`compose-review` の完了は本 skill の途中経過。**応答を終えずに**、次のコマンドで投稿前の判定と Step 6 の報告に使う値だけを読む (完成 JSON 自体は Step 4 でパスのまま渡すので、本文や指摘を読み直さない):
+`compose-review` の完了は本 skill の途中経過。**応答を終えずに**、同じ応答の中で Step 6 まで続ける。まず次のコマンドで、投稿前の判定と Step 6 の報告に使う値だけを読む (完成 JSON 自体は Step 4 でパスのまま渡すので、本文や指摘を読み直さない):
 
 ```bash
 jq '{error, mode, commit_id, inline_comments: (.comments | length), external_review, escalation}' '<HANDOFF_PATH>'
@@ -182,5 +180,4 @@ Step 1 の PR 識別情報 / `CHANNEL` と `THREAD_RESOLVE_SCOPE` (省略時 `al
 
 ## 守ること
 
-- `compose-review` から戻っても **そこで応答を終了しない**。Step 4 (投稿) → Step 5 (resolve) → Step 6 (報告) を同一応答内で続ける。
 - GitHub API 操作は Step 1 で解決した `CHANNEL` の経路に統一し、下流 skill (`post-pr-review` / `resolve-pr-threads`) にも同じ値を転送する。gh が 403 になったことを理由に投稿や resolve を黙って skip しない — MCP チャネルが使えるならそちらで実行する (逆も同様)。どちらも使えず `CHANNEL=gh-rest` になった回に見送るのは resolve だけで、見送ったことは Step 6 で必ず報告する。

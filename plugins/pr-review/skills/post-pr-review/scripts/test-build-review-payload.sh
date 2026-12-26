@@ -242,17 +242,21 @@ run_handoff "HANDOFF 壊れた値は既存の異常系と同じ" '.escalation.es
 eq "warnings" '.warnings | map("\(.input) \(.action)") | join(",")' "EXTERNAL_REVIEW line_omitted,ESCALATION line_omitted" report
 eq "機械可読行" "$LINES" "$RESULT_LINE"
 
-# reject <case名> <jq 式> [追加の引数...]: exit 2 で、stdout に何も出さない
+# expect_exit2 <引数...>: exit 2 で、stdout に何も出さない
+expect_exit2() {
+  local out rc
+  set +e
+  out="$(bash "$BUILD" "$@" 2>/dev/null)"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 2 ] && [ -z "$out" ]; then ok; else ng "$*: exit $rc / stdout <$out>"; fi
+}
+# reject <case名> <FULL に適用する jq 式> [追加の引数...]
 reject() {
   current="$1"
   printf '%s\n' "$FULL" | jq "$2" > "$HANDOFF"
   shift 2
-  local out rc
-  set +e
-  out="$(bash "$BUILD" HANDOFF_PATH="$HANDOFF" "$@" 2>/dev/null)"
-  rc=$?
-  set -e
-  if [ "$rc" -eq 2 ] && [ -z "$out" ]; then ok; else ng "exit $rc / stdout <$out>"; fi
+  expect_exit2 HANDOFF_PATH="$HANDOFF" "$@"
 }
 reject "HANDOFF error JSON" '{error: "取得失敗"}'
 reject "HANDOFF ローカルモード" '.mode = "local"'
@@ -265,13 +269,7 @@ reject "HANDOFF DELEGATION_ID の形式不正" '.' DELEGATION_ID="$(printf '%s' 
 reject "HANDOFF 未知の引数" '.' LABEL_COUNTS='{}'
 
 current="HANDOFF_PATH が無い / 空 / ファイル不在"
-for args in "COMMIT_ID=$SHA" "HANDOFF_PATH=" "HANDOFF_PATH=$tmp_dir/none.json"; do
-  set +e
-  bash "$BUILD" "$args" >/dev/null 2>&1
-  rc=$?
-  set -e
-  if [ "$rc" -eq 2 ]; then ok; else ng "$args: exit $rc"; fi
-done
+for arg in "COMMIT_ID=$SHA" "HANDOFF_PATH=" "HANDOFF_PATH=$tmp_dir/none.json"; do expect_exit2 "$arg"; done
 
 # ---------------------------------------------------------------------------
 current="入力不正は exit 2 で payload を書かない"

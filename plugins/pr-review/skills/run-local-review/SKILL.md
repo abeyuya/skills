@@ -112,7 +112,6 @@ markdown ファイルが完全版、チャットは要約版で、両者は内�
 
 ## 守ること
 
-- `compose-review` から戻っても **そこで応答を終了しない**。Step 2 (markdown 出力) → Step 3 (報告) を同一応答内で続ける。
 - GitHub への投稿は行わない。`post-pr-review` / `resolve-pr-threads` skill は呼ばない。**経路を問わず** GitHub 投稿系ツールを使わない (`gh pr comment` / `gh pr review` / `gh api .../reviews` も、GitHub に書き込む MCP ツール (サーバーも名前も問わない) も使わない。web/remote では gh の GraphQL が使えず MCP が主な GitHub 経路になるため、gh のみを禁じても read-only 保証が漏れる)。
 - `git fetch` / `git pull` / `git checkout` / `git reset` 等、ワーキングツリーやローカル ref を書き換える操作はしない。読み取り専用 (`git rev-parse` / `git remote get-url`) のみ。
 - 差分が空の場合も markdown 出力 + 報告は行う (skip しない)。判定は `compose-review` 側の `diff_mode` に従う。

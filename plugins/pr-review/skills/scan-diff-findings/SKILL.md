@@ -37,7 +37,6 @@ description: 差分 (ref range / ブランチ / staged / worktree) を観点別 
 
 本 skill は **現在コンテキストで直接 (Skill ツール経由で) 呼ばれる** 前提。caller は戻ったら応答を終えずに **`FINDINGS_PATH` を `Read`** し、`error` → 正常 の順で評価して後続 step を続ける (最終メッセージは JSON ではない)。
 
-- 致命エラー時の JSON は `{"error": "..."}` だけ。
 - caller は本 skill の失敗 / error を **自身の失敗にしない**。外部レビューが 1 系統得られなかっただけなので、扱いは caller が決める (`compose-review` なら 5-2 / 5-5)。
 
 ### read-only 制約 (本 skill・finder・verifier に共通)
@@ -143,7 +142,7 @@ caller が sub-agent の中にいること自体はフォールバックの理�
 
 finder が出した findings を **そのまま採用しない**。1 finding につき verifier 1 つを立て、**指摘を反証させる**。
 
-- Agent ツールが使えるなら finding ごとに sub-agent を並列起動する (Step 2 と同じく `model` 明示 / `run_in_background: false` / background 待ちでターンを yield しない / read-only 制約と「さらに sub-agent を起動しない」を prompt に明記)。使えなければ現在コンテキストで 1 件ずつ自己適用する。
+- Agent ツールが使えるなら finding ごとに sub-agent を並列起動する (起動条件と prompt に入れる制約は Step 2 の finder と同じ)。使えなければ現在コンテキストで 1 件ずつ自己適用する。
 - verifier の prompt に含める: 対象 finding の全フィールド、差分取得コマンド、そして次の指示。
   - **この指摘を反証せよ**。差分と周辺コード (呼び出し側 / 既存のガード / 型 / テスト) を読み、指摘が成立しないなら `refuted: true`。
   - **確信が持てない場合は `refuted: true` に倒す** (誤指摘のコストを取りこぼしのコストより重く扱う)。
@@ -213,6 +212,4 @@ finder が出した findings を **そのまま採用しない**。1 finding に
 
 ## 守ること
 
-- 「read-only 制約」を守り、finder / verifier の prompt にも必ず入れる。
-- sub-agent は `model` を明示し、`run_in_background: false` で起動する。background 化されても完了を待ってターンを終えない (Step 2)。
 - **他 skill を呼ばない**: `compose-review` / `post-pr-review` / `resolve-pr-threads` / `run-pr-review` / `run-local-review` (再帰防止。findings を返すところまでが責務)。
