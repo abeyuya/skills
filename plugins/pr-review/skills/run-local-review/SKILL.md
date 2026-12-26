@@ -18,48 +18,31 @@ PR 作成前のローカルブランチに対して AI レビューを行うた�
   - `{timestamp}`: `date -u +%Y%m%dT%H%M%SZ` の出力
   - `{branch}`: 現在ブランチ名の英数記号以外 (`/` 等) を `-` に置換
 
-caller プロジェクト固有の方針は **プロジェクト指示ファイル** に置く運用。読み込み手順は `compose-review` skill 側に集約しているため、本 skill では扱わない。
-
 ## 手順
 
-### Step 1. `compose-review` でレビュー本文を生成する (sub-agent を立てず現在コンテキストで直接呼ぶ)
+### Step 1. `compose-review` でレビュー本文を生成する
 
-Skill ツール (`skill: "compose-review"`) を **現在のコンテキストで直接** 呼び出す。**Task / Agent ツールで sub-agent を spawn しない**。理由は次のとおり:
+Skill ツール (`skill: "compose-review"`) を **現在のコンテキストで直接** 呼び出す。Task / Agent ツールで sub-agent を spawn しない (理由は `compose-review`「caller 向け呼び出し契約」)。レビュー方針の読み込み・差分取得・外部レビュースキル併用・本文生成は `compose-review` に委譲し、本 skill で再実装しない。
 
-- ホストは sub-agent を background 化することがある (`run_in_background: false` が無視される事例をリモート実行環境で実測)。`compose-review` が background 化されると結果を同期的に受け取れず、完了を待ってターンを明け渡した時点で「何も出力しないまま停止」になる。
-- 手動 `/code-review` の findings を `compose-review` 5-2 がコンテキスト上で採用する運用 (`compose-review` 5-2「`code-review` の呼び出し可能性判定」の例外) は、sub-agent からは親のコンテキストが見えないため成立しない。
-- sub-agent 起動のオーバーヘッドを避け、サクッとレビューを回すため。
-
-「外部レビューの fan-out を成立させるため」は理由ではない。sub-agent のネスト起動が可能なので (既定でメイン会話から 3 階層まで。`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` で変更可)、上限の範囲内なら sub-agent の中でも fan-out は動く。レビュー方針の読み込み (`/pr-review-style-reference` / プロジェクト指示ファイル) ・差分取得・外部レビュースキル併用・本文生成は `compose-review` に委譲し、本 skill 側で再実装しない。
-
-#### 外部レビューの手動併用 (任意, ユーザー向け運用)
-
-`compose-review` Step 5-2 が `code-review` を自動で使う条件と、使えないときに同一セッションで先に `/code-review` を手動実行してその findings を併用する手順は、`compose-review` 5-2「`code-review` の呼び出し可能性判定」を参照 (正典)。本 skill 側で `code-review` を呼ぶ実装は持たない (Step 5-2 の責務)。
+`compose-review` Step 5-2 が `code-review` を自動で使う条件と、使えないときに `/code-review` を先に手動実行して併用する手順は、`compose-review` 5-2「`code-review` の呼び出し可能性判定」を参照。
 
 #### 渡す引数
 
-`compose-review` に以下を `KEY=VALUE` で渡す (未取得 / 空の行は省略する)。`HANDOFF_PATH` は本 step で生成する **未作成のパス文字列** (例: `/tmp/compose-review-local-<branch>-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json`、`UTCタイムスタンプ` は `date -u +%Y%m%dT%H%M%SZ`)。同一秒の再呼び出しでの衝突を避けるため `compose-review` の既定パスと同様にランダムサフィックスを付ける。`<branch>` は `OUTPUT_PATH` の `{branch}` 規則と同様に **現在ブランチ名の英数記号以外 (`/` 等) を `-` に置換** してから埋め込む (本リポジトリの `claude/...` のようなスラッシュ入りブランチで `/tmp/.../` のネストパスになり親ディレクトリ不在で `Write` 失敗するのを防ぐ)。これは markdown 出力先 `OUTPUT_PATH` とは **別物** (compose-review からの JSON 受け渡し用 temp ファイル) であり、**ファイルは作らずパス文字列を組み立てるだけ** にする (空ファイルを先に作ると `compose-review` の `Write` が事前 `Read` を要求して書き出しに失敗するため):
+以下を `KEY=VALUE` で渡す (未取得 / 空の行は省略する)。`HANDOFF_PATH` は markdown 出力先 `OUTPUT_PATH` とは **別物** の受け渡し用 temp ファイルで、`/tmp/compose-review-local-<branch>-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json` の形で **パス文字列だけ** を組み立てる (ファイルは作らない。`compose-review`「入力」節)。`<branch>` は `OUTPUT_PATH` の `{branch}` と同じ規則で置換する:
 
 ```
 MODE=local
 BASE_BRANCH=<値>
 MAX_INLINE_COMMENTS=<値>
-HANDOFF_PATH=<本 step で生成した /tmp/compose-review-local-<branch (/ 等を - に置換)>-<UTCタイムスタンプ>-<ランダム英数字>.json のパス文字列>
+HANDOFF_PATH=<組み立てたパス文字列>
 ```
 
-#### 戻り値の扱い
+#### 戻った後
 
-`compose-review` は完成 JSON を `HANDOFF_PATH` に書き出し、最終メッセージとして「`HANDOFF_PATH` を `Read` して続行せよ」という継続指示を返す。`compose-review` の完了は本 skill の途中経過なので、戻ったら `Read` ツールで `HANDOFF_PATH` (本 skill が Step 1 で渡したパス) を読み、同じ応答の中で Step 2 → Step 3 まで続ける。現在コンテキストでの直接呼びには Task ツールのような戻り境界が無く、ここで応答を終えると何も出力されないまま止まる。
+`compose-review` の完了は本 skill の途中経過。**応答を終えずに** `HANDOFF_PATH` を `Read` し、同じ応答の中で Step 2 → Step 3 まで続ける。外部レビュースキルが起動した sub-agent の一部がホストに background 化されても、`Monitor` / 完了通知 / sleep ループで待たず、同期的に得られた結果だけで続ける (取りこぼしは `compose-review` 5-1 の自前レビューが補う)。
 
-`compose-review` 5-2 が呼ぶ外部レビュースキル (`code-review` 等) は内部で Agent ツールの finder / verifier を起動することがあり、リモート実行環境ではその一部がホストによって background 実行に回される。その完了を `Monitor` / 完了通知 / sleep ループで待つとターンを明け渡すことになり、何も出力しないまま止まる。同期的に得られた結果だけで Step 2 → Step 3 を続ける (取りこぼしは `compose-review` 5-1 の自前レビューが補う)。
-
-`Read` で取得した `HANDOFF_PATH` の中身はローカルモードの JSON (`mode` / `base_branch` / `diff_mode` / `commit_count` / `body` / `event` / `comments[]` / `label_counts` / `external_review` / `escalation`) または error JSON。これを parse して各フィールドを読み取り、得られた `base_branch` / `diff_mode` / `commit_count` / `body` / `comments` をそのまま Step 2 に渡し、**Step 2 → Step 3 を順に必ず実行する**。
-
-`label_counts` は `post-pr-review` が Review body の機械可読サマリ行 (`AI-REVIEW-RESULT`) を組み立てるための値で、GitHub 投稿を行わない本 skill では **使わない** (markdown 出力の「インライン指摘」件数は `comments[]` から数える)。欠落していてもエラー扱いにしない (必須フィールド判定の対象外)。`escalation` (`compose-review` 5-4 のエスカレーション判定。PR 経路では `AI-REVIEW-ESCALATE` 行になる) も同様に本 skill では使わない (`escalate: true` の理由は `body` の `## エスカレーション` セクションとして既に markdown 出力に含まれる)。欠落していてもエラー扱いにしない。
-
-`external_review` (5-2 の結末の機械可読な記録。キーは `skill` / `mode` / `verify_degraded` / `finders` / `finders_expected` / `findings` / `omitted` / `reason` の 8 つ固定。正典は `compose-review` Step 6) は **markdown ヘッダと Step 3 の報告に必ず載せる** (Step 2-1 のスキーマ参照)。外部レビューが未併用 / 独立性縮退のまま完了したことを、利用者が総括本文を読まずに判別できるようにするため。欠落していてもエラー扱いにはしないが、その場合は `不明` と明記する (黙って省略しない)。
-
-ただし `HANDOFF_PATH` の中身が致命エラーの `{"error": ...}` だけだった場合 (例: `HEAD` detached、ベースブランチ解決失敗)、**`HANDOFF_PATH` の `Read` が file-not-found 等で失敗した場合** (compose-review が JSON を書き出す前に停止した可能性)、**または読み込んだ内容が JSON として parse できない / `mode` が `"local"` でない / 必須フィールド (`base_branch` / `diff_mode` / `body` / `comments`) を欠く場合** は、擬似結果 (`comments=[]` / `base_branch="<unknown>"` / `diff_mode="none"` / `commit_count=0` / `body="compose-review エラー: <error message / ハンドオフ JSON 取得・parse 失敗>"`) を組み立てて Step 2 (markdown 出力) を **必ず実行** し、Step 3 で同旨を報告する (markdown ファイルは差分が空でも必ず生成する、という本 skill「守ること」の不変条件と整合させる)。なお正常時も、同一コンテキスト実行だからと parse を省かず、必ず読み込んだ JSON を parse して各フィールドを抽出する (前段落参照)。
+- **正常** (`mode` が `"local"` で `base_branch` / `diff_mode` / `body` / `comments` がある) → `base_branch` / `diff_mode` / `commit_count` / `body` / `comments` / `external_review` を Step 2 に渡す。`label_counts` / `escalation` は使わない (理由は `body` に含まれる)。
+- **それ以外** (`error` がある / ファイルが無い / JSON として読めない / 上の条件を満たさない) → 擬似結果 (`comments=[]` / `base_branch="<unknown>"` / `diff_mode="none"` / `commit_count=0` / `body="compose-review エラー: <error の内容 / ハンドオフ JSON 取得・parse 失敗>"`) を組み立てて Step 2 を **必ず実行** し、Step 3 で同旨を報告する (markdown ファイルは必ず生成するという不変条件のため)。
 
 ### Step 2. 結果を出力する (チャット + markdown ファイル)
 
@@ -82,7 +65,7 @@ markdown ファイルが完全版、チャットは要約版で、両者は内�
 - 差分モード: <commit / staged / worktree / none>
 - 対象コミット: <ここは `diff_mode="commit"` のとき `<commit_count> 件 (<base_branch>..HEAD)` (例: `3 件 (main..HEAD)`)、それ以外 (`staged` / `worktree` / `none`) のとき `0 件 (コミット未作成)` と固定文字列で書き込む。機械的な置換ではなく `diff_mode` で分岐する>
 - インライン指摘: <count> 件
-- 外部レビュー併用: <`compose-review` の `external_review` から組み立てる。`skill != "none"` なら `<skill> (fan-out: <mode> / finder <finders>/<finders_expected> / findings <findings> 件)`。**`finders` / `finders_expected` のいずれかが `null` なら `finder …` を省く** (`fanout` を返さない `code-review` 等を併用した回では、`mode` の値を問わず必ず `null` になり、`null/null` では取得不能なのか 0 観点なのか判別できないため)。`mode="inline"` なら末尾に ` ※独立性は限定的`、`mode="partial"` なら ` ※観点欠落あり`、`mode="empty"` なら ` ※外部は対象差分なしと判定`、`verify_degraded=true` なら ` ※外部由来の指摘は未検証` を付ける。`skill == "none"` なら `未併用 (<reason>)`。`external_review` が欠落していれば `不明 (compose-review が external_review を返さず)`>
+- 外部レビュー併用: <`compose-review` Step 6「`external_review` の 1 行表示」の書式。欠落していても省略しない>
 
 ## 総括
 
@@ -124,14 +107,11 @@ markdown ファイルが完全版、チャットは要約版で、両者は内�
 
 - レビュー対象のブランチ / `base_branch` / `diff_mode`
 - インライン指摘件数
-- 外部レビュー併用の有無 (`external_review` の `skill` / `mode`。未併用 / `mode="inline"` / `mode="partial"` なら理由も 1 行)
+- 外部レビュー併用の有無 (markdown ヘッダと同じ 1 行。未併用 / `mode="inline"` / `mode="partial"` なら `reason` も添える)
 - 出力先 markdown ファイルパス
 
 ## 守ること
 
-- レビュー本文生成は **`compose-review` skill に委譲** する (本 skill 内で `/pr-review-style-reference` 読み込み / プロジェクト指示ファイル / 差分取得 / 本文生成を再実装しない)。`compose-review` は **Task / Agent ツールで sub-agent として起動せず、現在のコンテキストで Skill ツール経由で直接呼ぶ** (background 化による出力前停止を避け、手動 `/code-review` の findings をコンテキスト上で採用できるようにするため。この 2 つの理由から、直接呼びは任意の最適化ではなく**必須**。詳細は Step 1)。
-- `compose-review` から戻っても **そこで応答を終了しない**。`compose-review` の出力は `HANDOFF_PATH` に書き出された中間成果物であり、**戻り後の次アクションは `HANDOFF_PATH` の `Read`**。そこから Step 2 (markdown 出力) → Step 3 (報告) を同一応答内で連続実行して初めて本 skill の責務が完了する (現在コンテキスト直接呼びには制御戻り境界が無く、出力前に停止する事故が起きやすい。詳細は Step 1「戻り値の扱い」冒頭の警告)。
-- 外部レビュー (`compose-review` Step 5-2 / `code-review`) の内部 fan-out で起きた **sub-agent が harness により background 化しても、その完了を待って応答を終了しない**。`Monitor` / background 完了通知待ち / sleep ループでターンを yield せず、**同期的に得られた結果だけで Step 2 → Step 3 を完了する** (recall は `compose-review` の 5-1 自前レビューが担保する。詳細は Step 1「戻り値の扱い」2 つ目の警告)。
 - GitHub への投稿は行わない。`post-pr-review` / `resolve-pr-threads` skill は呼ばない。**経路を問わず** GitHub 投稿系ツールを使わない (`gh pr comment` / `gh pr review` / `gh api .../reviews` も、GitHub に書き込む MCP ツール (サーバーも名前も問わない) も使わない。web/remote では gh の GraphQL が使えず MCP が主な GitHub 経路になるため、gh のみを禁じても read-only 保証が漏れる)。
 - `git fetch` / `git pull` / `git checkout` / `git reset` 等、ワーキングツリーやローカル ref を書き換える操作はしない。読み取り専用 (`git rev-parse` / `git remote get-url`) のみ。
 - 差分が空の場合も markdown 出力 + 報告は行う (skip しない)。判定は `compose-review` 側の `diff_mode` に従う。

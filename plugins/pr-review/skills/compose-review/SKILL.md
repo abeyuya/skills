@@ -5,7 +5,7 @@ description: 'PR 差分またはローカルブランチ差分に対してレビ
 
 # compose-review skill
 
-差分 + 方針 → レビュー本文 (`body` / `event` / `comments[]`) を生成する skill。完成 JSON は **`HANDOFF_PATH` (省略時は既定 temp パス) にファイルとして書き出し**、最終メッセージでは **「そのファイルを `Read` して続行せよ」という継続指示を返す** (詳細は Step 6)。**最終メッセージに自己完結 JSON を出さない** — 自己完結 JSON は「タスク完了」シグナルに見え、caller (orchestrator) が投稿 step を実行する前にターンを終了してしまう停止バグを誘発するため、ファイル経由ハンドオフ + 継続指示に一本化している。
+差分 + 方針 → レビュー本文 (`body` / `event` / `comments[]`) を生成する skill。結果は完成 JSON として **`HANDOFF_PATH` にファイルで** 渡す (下記「caller 向け呼び出し契約」)。
 
 ## 入力 (任意, caller から prompt 経由で渡される)
 
@@ -22,7 +22,7 @@ description: 'PR 差分またはローカルブランチ差分に対してレビ
 ### 共通
 
 - `MAX_INLINE_COMMENTS`: インライン指摘の総数上限。正の整数または `unlimited`。省略時は `unlimited`。詳細は `/pr-review-style-reference` の引数仕様。
-- `HANDOFF_PATH`: 完成 JSON (または error JSON) の書き出し先**絶対パス**。caller (orchestrator) が生成して渡す想定 (**ファイルは作らずパス文字列のみ** — 空ファイルを先に作ると `Write` ツールが事前 `Read` を要求して書き出しに失敗するため)。**省略時は本 skill が `/tmp/compose-review-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json` (例: `date -u +%Y%m%dT%H%M%SZ` + 一意サフィックスで `/tmp/compose-review-20260601T123456Z-a1b2c3.json`) を自動生成**し、最終メッセージの継続指示にそのパスを明記する。秒精度だけだと同一秒の再呼び出しで衝突し、2 回目の `Write` が既存ファイルへの上書きとなって事前 `Read` を要求されるため、ランダムサフィックスで一意化する。これにより `HANDOFF_PATH` を渡さない caller (手動 / Codex 等) でもファイル経由で結果を受け取れる。
+- `HANDOFF_PATH`: 完成 JSON (または error JSON) の書き出し先**絶対パス**。caller が **ファイルを作らずパス文字列だけ** を組み立てて渡す (既存ファイルへの `Write` は事前 `Read` を要求されて失敗するため、同一秒の再実行でも重ならないようランダムサフィックスを付ける)。省略時は本 skill が `/tmp/compose-review-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json` (`date -u +%Y%m%dT%H%M%SZ`。例: `/tmp/compose-review-20260601T123456Z-a1b2c3.json`) を生成する。
 
 ### PR モードのみ (任意)
 
@@ -35,11 +35,16 @@ caller プロジェクト固有の方針は **プロジェクト指示ファイ�
 
 ## caller 向け呼び出し契約
 
-本 skill は **現在コンテキストで直接 (Skill ツール経由で) 呼ばれる** 前提。caller (orchestrator) 自身が sub-agent の中で動いていてもよい (ネスト上限の範囲内なら 5-2 の fan-out は成立する。上限に達した階層では外部スキルが逐次自己適用に縮退し、`external_review.mode="inline"` として開示される)。本 skill は完成 JSON を **`HANDOFF_PATH` にファイル書き出し** し、最終メッセージでは継続指示文を返す。caller (`run-pr-review` / `run-local-review` / 他) は **`HANDOFF_PATH` を `Read` ツールで読み込み**、その JSON を parse して後続 step で使う (最終メッセージ自体は JSON ではないので parse 対象にしない)。
+**呼び方**: Skill ツールで **現在コンテキストから直接** 呼ぶ。Task / Agent ツールで sub-agent として起動しない。理由は次の 2 つ (fan-out のためではない。sub-agent のネスト起動は上限内なら動くので、caller 自身が sub-agent の中にいてもよい):
 
-- 引数は `KEY=VALUE` 1 行ずつで渡す (詳細は「入力」節)。値が未取得 / 空の引数行は **行ごと省略** する (空文字埋めはしない)。長文 value の末尾配置ルールも同節を参照。
-- `HANDOFF_PATH` は caller が生成して渡すのを推奨 (詳細は「入力」節)。caller が `HANDOFF_PATH` を渡せば、戻り後 `Read` すべきパスを caller 自身が既に把握している状態になる (最終メッセージの継続指示にも同じパスが明記される)。
-- 本 skill は **致命エラー時に `{"error": "..."}` だけを `HANDOFF_PATH` に書き出す** (他フィールドを含めない)。caller は読み込んだ JSON を **`error` 判定 → `mode` 判定 → 正常** の順 (順序固定) で評価する: error payload は `mode` を含まない仕様なので必ず `error` を先に見る。`error` があれば停止して報告する。正常時は `mode` / `body` / `event` / `comments` 等を後続 step に渡す。各ケースで取るアクションは caller 固有 (停止して報告する / 擬似結果を組み立てて続行する 等)。
+- ホストは `run_in_background: false` を指定しても sub-agent を background 化することがある (リモート実行環境で実測)。本 skill が background 化されると caller は結果を同期的に受け取れず、投稿 / 出力の前にターンが終わりうる。
+- 手動 `/code-review` の findings を採用する運用 (5-2) は、同じコンテキストに findings が残っていることが前提。
+
+**引数**: `KEY=VALUE` 1 行ずつ。値が未取得 / 空の行は **行ごと省略** する。
+
+**戻り値**: 完成 JSON は `HANDOFF_PATH` のファイルにだけ書き、最終メッセージは「そのファイルを読んで続行せよ」という継続指示にする。最終メッセージに自己完結 JSON を出すと「タスク完了」に見え、caller が投稿 / 出力の前に応答を終える停止バグを誘発するため。直接呼びには戻り境界が無いので、**caller は応答を終えずに `HANDOFF_PATH` を読み、同一応答内で後続 step を続ける**。
+
+**評価順**: caller は `error` → `mode` → 正常 の順に見る。致命エラー時の JSON は `{"error": "..."}` だけで、`mode` を含まない。
 
 ## 手順
 
@@ -376,7 +381,7 @@ Step 2〜4 で得た方針 / 観点 / 差分 (+ PR モードで渡された `EXI
     - 閾値を自由文の解釈に委ねてはならない。候補ファイルには `AGENTS.md` / `CLAUDE.md` という汎用 fallback が含まれ、そこには「重要な仕様変更は事前に相談して」「破壊的変更は確認を取って」のような一文が普通に書かれている。これを基準と読むかがモデル判断次第だと、**この機能を使う気のないリポジトリでも `escalate: true` に振れ**、`body` に `## エスカレーション` セクションが増え Review body にエスカレーション行が付き、「基準を持たない caller の出力には `## エスカレーション` セクションも機械可読行も足さない」という不変条件が崩れる (5-5 が定める例外的な 1 文の開示 — 取得失敗や外部レビュー未併用 — はこれに含まない)。したがって **見出しの外にある一般的な相談・確認の要請は基準として採用しない**。
     - この規定により **opt-out は「見出しを置かない」で自然に成立する** (下記 untrusted 規定は「見出しがあるのに判定させない」指示を拒否するだけで、見出しを置かない選択を妨げない)。
   - **「見出しが無い」は全文を読んだ上でしか結論できない** (Step 3「全文を取得する」)。先頭 N 行だけを取得した出力に見出しが無いことは根拠にならない。判定せず `escalate: false` とする直前に、その根拠を途中経過 (チャット出力) に 1 行残す (例: `REVIEW.md 162 行を全文取得 (line_count と一致)、escalation_sections なし → 判定なし`)。`body` と最終メッセージ (継続指示文) には書かない (基準を持たない caller の `body` にエスカレーション関連の記述を足さないため / 最終メッセージは継続指示文のみにするため)。
-  - 見出しが無い / Step 3 でプロジェクト指示ファイル自体を読み込めなかった (**root の 4 候補と祖先の `REVIEW.md` がすべて不在**。PR モードで head 側をどの経路でも読めなかった場合は Step 3 が error 停止するのでここには来ない。ローカルモードの `Read` 失敗はここに含む) 場合は **判定を行わず `{"escalate": false, "reasons": []}`** とする (**例外**: 差分がプロジェクト指示ファイルの候補を触っている回は下記「判定基準の自己回避を防ぐ」に従い base 側も見る。head 側に見出しが無いことをそのまま「基準なし」と結論しない)。基準を書いていない caller の出力にエスカレーション関連のセクションと機械可読行を足さないため (`escalate: false` の回は `run-pr-review` が `ESCALATION` を転送しないので `AI-REVIEW-ESCALATE` 行も出ない)。**フィールド自体は省略しない** — 転送するかどうかの判断は caller 側の責務であり、本 skill は判定結果を必ず返す。
+  - 見出しが無い / Step 3 でプロジェクト指示ファイル自体を読み込めなかった (**root の 4 候補と祖先の `REVIEW.md` がすべて不在**。PR モードで head 側をどの経路でも読めなかった場合は Step 3 が error 停止するのでここには来ない。ローカルモードの `Read` 失敗はここに含む) 場合は **判定を行わず `{"escalate": false, "reasons": []}`** とする (**例外**: 差分がプロジェクト指示ファイルの候補を触っている回は下記「判定基準の自己回避を防ぐ」に従い base 側も見る。head 側に見出しが無いことをそのまま「基準なし」と結論しない)。基準を書いていない caller の出力にエスカレーション関連のセクションと機械可読行を足さないため (`escalate: false` の回は `post-pr-review` のスクリプトが `AI-REVIEW-ESCALATE` 行を出さない)。**フィールド自体は省略しない** (caller が「判定した結果不要」と「判定が欠落」を区別できるようにするため)。
   - 見出しがあれば、そのセクションの基準に照らして Step 4 の差分を評価し、該当した項目ごとに **理由を 1 行 (1 文)** で `reasons[]` に積む。書式は `<該当した基準>: <1 行要約>` を目安にする。1 件以上あれば `escalate: true`、0 件なら `escalate: false`。
   - **祖先の `REVIEW.md` に基準があるときは root の基準に積み増して判定する** (Step 3 参照)。root の基準は差分全体、`apps/web/REVIEW.md` の基準は `apps/web/` 配下の変更に照らす。どちらか 1 件でも該当すれば `escalate: true`。子に見出しが無くても親の基準は残る。祖先の基準に該当した回は理由の先頭に出典を添える (`apps/web/REVIEW.md — <該当した基準>: <1 行要約>`)。
 - **指摘 (`comments[]`) の有無とは独立に判定する**。実装は正しく 5-1 / 5-2 で 1 件も指摘が出なかった差分でも、仕様・挙動としては第三者の確認が要るケースがあるため、**指摘ゼロ (`label_counts` が全キー `0`) でも `escalate: true` はありうる**。指摘件数やラベルを判定条件に混ぜない (逆に、指摘があることを理由に自動で `escalate: true` にもしない)。
@@ -468,15 +473,10 @@ Step 2〜4 で得た方針 / 観点 / 差分 (+ PR モードで渡された `EXI
 
 ### Step 6. JSON を HANDOFF_PATH に書き出し、継続指示を返す
 
-完成 JSON を **ファイル経由でハンドオフ** する。手順は以下の順で行う:
+1. **書き出す**: `mkdir -p "$(dirname "<HANDOFF_PATH>")"` で親ディレクトリを作ってから、下記スキーマの **生 JSON 1 つだけ** を `Write` ツールで `HANDOFF_PATH` に書く (fenced ブロックも前置き文も付けない)。
+2. **最終メッセージとして継続指示文だけを返す** (JSON は含めない。理由は「caller 向け呼び出し契約」)。例:
 
-1. **書き出し先パスを確定**: `HANDOFF_PATH` が渡されていればそれを使う。未指定なら `/tmp/compose-review-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json` (`date -u +%Y%m%dT%H%M%SZ` + 一意サフィックス) を本 skill で生成する (同一秒衝突回避。詳細は「入力」節の `HANDOFF_PATH`)。
-2. **完成 JSON を `Write` ツールで書き出す**: 書き出し前に `Bash` ツールで `mkdir -p "$(dirname "<確定した書き出し先パス>")"` を実行し親ディレクトリを作成する (caller がネストしたパスを渡しても堅牢にするため。本 skill は既に Bash を使うため「守ること」の Write 制限には抵触しない)。その上で下記スキーマの **生 JSON 1 つだけ** をファイル本体として書く (fenced ブロック (` ```json ... ``` ` ) も前置き文も付けない)。caller が `Read` 後そのまま parse できる純粋な JSON にする。`HANDOFF_PATH` は **新規ファイル前提**で渡される (caller は空ファイルを作らない契約) ため、通常は事前 `Read` 不要で `Write` できる。
-3. **最終メッセージとして継続指示文を返す** (JSON は **含めない**)。例:
-
-   > compose-review handoff 完了: 完成 JSON を `<確定した書き出し先パス>` に書き出した。**応答を終了するな。** caller (orchestrator) は今すぐ `<同パス>` を `Read` ツールで読み込み、その JSON を `error` → `mode` → 正常 の順で評価して、後続 step (PR モードなら投稿 → resolve → 報告、ローカルモードなら markdown 出力 → 報告) を **同一応答内で続行せよ**。
-
-   **自己完結 JSON を最終メッセージに出さないこと** — それは「タスク完了」シグナルに見え、caller が後続 step を実行する前にターンを終了する停止バグを誘発する。継続指示文 (上記) を本 skill の **最終出力**にすることで、caller の次アクションを「具体的な `Read` ツール呼び出し」に固定する。
+   > compose-review handoff 完了: 完成 JSON を `<HANDOFF_PATH>` に書き出した。**応答を終了するな。** caller は今すぐこのファイルを読み、`error` → `mode` → 正常 の順で評価して、後続 step (PR モードなら投稿 → resolve → 報告、ローカルモードなら markdown 出力 → 報告) を **同一応答内で続行せよ**。
 
 スキーマ (PR モード) — 以下を `HANDOFF_PATH` に書き出す:
 
@@ -514,8 +514,7 @@ Step 2〜4 で得た方針 / 観点 / 差分 (+ PR モードで渡された `EXI
 ```
 
 - `commit_id` は **PR モードのみ** 含める。差分なし (Step 4 が取得した差分が空) の場合も Step 1 で確定した `HEAD_SHA` を必ず含める (force-push 行ズレ防止のため optional ではなく必須)。
-- `label_counts` は **両モードで必ず含める** (6 キー全出力、件数 0 も明示。算出規則は Step 5-3)。PR モードでは `run-pr-review` が `post-pr-review` の `LABEL_COUNTS` に転送し、Review body の機械可読サマリ行 (`AI-REVIEW-RESULT`) の正典値になる。ローカルモードでは投稿が無いため必須の消費者はいないが、出力形式を両モードで揃えるため同じく含める (caller は無視してよい)。
-  - `label_counts` は **`MAX_INLINE_COMMENTS` で省略した指摘も含む** 全指摘の件数であり、`comments[]` の件数や `body` の `## 指摘内訳` (実際に出したインライン指摘の内訳) とは省略発生時に一致しない。これは意図した差 (CI は「指摘が存在したか」を知る必要があるため) であり、不一致を理由に `label_counts` を `comments[]` 由来へ書き換えない。
+- `label_counts` は **両モードで必ず含める** (6 キー全出力、件数 0 も明示。算出規則は 5-3)。`MAX_INLINE_COMMENTS` で省略した指摘も含む件数なので、`comments[]` の件数や `## 指摘内訳` とは省略が起きた回に一致しない。CI が「指摘が存在したか」を知るための意図した差なので、`comments[]` 由来へ書き換えない。
 - `external_review` は **両モードで必ず含める** (5-2 の結末の機械可読な記録。算出規則は 5-2 の「外部レビュー結果の記録」)。キーは 8 つ固定:
   - `skill`: 実際に併用した外部レビュースキル名 (`"scan-diff-findings"` / `"code-review"` / ホスト標準スキル名)。1 つも併用できなかった場合は `"none"`。
   - `mode`: 外部スキルが返した `fanout.mode` (`"agent"` / `"partial"` / `"inline"`)。外部が「対象差分なし」を返した (`fanout.mode` が `null`) 場合は `"empty"`。`fanout` を返さない外部スキル (`code-review` / Codex `/review` 等) は `"external"`。ただし `code-review` が fan-out しなかったと分かる回は `"inline"`、finder の一部の結果が戻らなかったと分かる回は `"partial"` (5-2「`code-review` の結果の分類」)。未併用なら `null`。`fanout` を返す契約の外部スキルが `fanout` を欠落させた場合は `"partial"` (安全側)。
@@ -529,20 +528,23 @@ Step 2〜4 で得た方針 / 観点 / 差分 (+ PR モードで渡された `EXI
   - `omitted`: 外部側で件数上限により落とした指摘数。例外的に `MAX_FINDINGS` を渡した回は外部スキルが返した `omitted_count`、`code-review` の出力が打ち切りを示した回はその件数 (5-2「level 引数」)。どちらでもない / 値が無ければ `0`。
   - `reason`: 未併用 / 縮退 (`inline` / `partial` / `empty` / `verify_degraded` / `omitted > 0`) の理由 1 行 (5-5 の開示文と同旨)。正常に併用できた場合は `null`。
   - 差分なしで 5-2 自体を skip した場合は `{"skill": "none", "mode": null, "verify_degraded": null, "finders": 0, "finders_expected": 0, "findings": 0, "omitted": 0, "reason": "対象差分なしのため 5-2 を実施せず"}` とする。
-  - caller は本フィールドを **本文を読まずに退化を検知する手段** として使える (`skill == "none"` なら未併用、`mode == "inline"` なら独立性縮退、`mode == "partial"` なら観点欠落、`mode == "empty"` なら scope 不一致、`verify_degraded == true` なら未検証)。未知のフィールドとして無視する caller があっても構わないが、欠落を理由に処理を止めてはならない。
-  - **PR 経路での到達範囲**: `run-pr-review` は本フィールドを `post-pr-review` に `EXTERNAL_REVIEW` として転送し、`post-pr-review` が Review body に機械可読行 `<!-- AI-REVIEW-EXTERNAL: ... -->` として埋め込む (詳細は `post-pr-review` の「機械可読サマリ行」節)。これにより GitHub 上にも機械判定できる痕跡が残り、CI は body の prose を読まずに退化を検知できる。
+  - **`external_review` の 1 行表示** (`run-pr-review` の報告、`run-local-review` の markdown ヘッダと報告で共通の書式):
+    - `skill != "none"`: `<skill> (fan-out: <mode> / finder <finders>/<finders_expected> / findings <findings> 件)`。`finders` / `finders_expected` のどちらかが `null` なら `finder …` の部分を省く (`null/null` では取得不能なのか 0 観点なのか判別できないため)。
+    - 末尾の付記: `mode="inline"` → ` ※独立性は限定的` / `mode="partial"` → ` ※観点欠落あり` / `mode="empty"` → ` ※外部は対象差分なしと判定` / `verify_degraded=true` → ` ※外部由来の指摘は未検証`。
+    - `skill == "none"`: `未併用 (<reason>)`。
+    - フィールドが欠落していれば `不明 (compose-review が external_review を返さず)`。欠落を理由に caller は処理を止めない。
 - `escalation` は **両モードで必ず含める** (5-4 の判定結果。`label_counts` と同じ扱い)。キーは `escalate` (boolean) / `reasons` (文字列配列) の 2 つ固定:
   - `escalate: false` のとき `reasons` は **空配列**。`escalate: true` のとき `reasons` は 1 件以上。
   - **プロジェクト指示ファイルを読み込めなかった / `エスカレーション基準` 見出しが無い場合も `{"escalate": false, "reasons": []}` を返す** (フィールド自体は省略しない。opt-in の条件は見出しの存在で機械的に決まる。5-4 参照)。差分なしの場合も同じ。
-  - PR モードでは `run-pr-review` が **`escalate: true` の回だけ** `post-pr-review` の `ESCALATION` に転送し、Review body の機械可読行 `<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->` になる (`escalate: false` の回に転送すると、この機能を使っていない caller の Review body にも行が増えて出力が変わるため。詳細は `run-pr-review` Step 4 / `post-pr-review` の「機械可読サマリ行」節)。CI はこの行を読んで該当者をレビュアーに追加できる。**誰をレビュアーに追加するかは caller 側の責務** で、本 skill / `post-pr-review` はレビュアー追加を行わない。ローカルモードでは投稿が無いため必須の消費者はいないが、出力形式を両モードで揃えるため同じく含める (caller は無視してよい)。
-  - `escalate` は **指摘件数と独立** (5-4)。`label_counts` が全キー `0` でも `escalate: true` はありうるので、caller は「指摘があるか」で `escalation` を上書き・再判定しない。
+  - `escalate` は **指摘件数と独立** (5-4)。caller は「指摘があるか」で `escalation` を上書き・再判定しない。
+- `label_counts` / `external_review` / `escalation` は、PR モードでは `post-pr-review` のスクリプトが Review body の機械可読行にする (正典は `post-pr-review` の `references/machine-readable-lines.md`)。ローカルモードでは投稿が無いが、出力形式を揃えるため同じく含める。
 - `base_branch` / `diff_mode` / `commit_count` は **ローカルモードのみ** 含める。`diff_mode` は `"commit"` / `"staged"` / `"worktree"` / `"none"` のいずれか。`commit_count` の取得手順は Step 4 ローカルモードに集約 (`git rev-list --count <base>..HEAD`、`staged` / `worktree` / `none` 時は `0` 固定)。
 - 単一行コメントは `path` / `line` / `side` を指定。複数行は加えて `start_line` / `start_side` を併用 (`start_line` は `line` より前)。
 - 指摘なしまたは差分なしの場合: `body` は最低 1 文 (例: `"特に指摘なし。"` / `"対象差分なし (評価対象なし)。"`)、`comments` は `[]`、`label_counts` は全キー `0`。空文字列は不可。**`escalation` はこのケースでも 5-4 の判定結果をそのまま出す** (指摘なしでも `escalate: true` はありうる。差分なしのときだけ必ず `escalate: false`)。
 
 ### 失敗時
 
-致命エラー (Step 1 で head SHA 取得失敗、ローカルモードで `HEAD` detached (PR モードは作業ツリーを見ないので detached でも続行する。Actions の `actions/checkout` は `refs/pull/<N>/merge` を detached で置くのが通常)、ベースブランチ解決失敗、PR モードで `OWNER` / `REPO` / `PR_NUMBER` が空、Step 3 の PR モードで `git show` / `gh api` の **経路自体がどちらも使えず** head 側を読めない (候補ファイルが存在しないのは正常系であってこれには当たらない)、Step 4 の PR モードで差分取得不能など) は `{"error":"<人間向けメッセージ>"}` を Step 6 と同じ手順で `HANDOFF_PATH` に書き出し、最終メッセージでは「`<書き出し先パス>` を `Read` して error 分岐に従え」という継続指示を返す。**error 時は他フィールド (`mode` / `body` / `event` / `comments` / `label_counts` / `external_review` / `escalation` / `commit_id` / `base_branch` / `diff_mode` / `commit_count`) を含めない** (orchestrator が `error` 判定を `mode` 判定より先に評価する前提と整合させる)。orchestrator は読み込んだ JSON に `error` フィールドがあれば caller に転送して停止する。
+致命エラー (Step 1 で head SHA 取得失敗、ローカルモードで `HEAD` detached (PR モードは作業ツリーを見ないので detached でも続行する。Actions の `actions/checkout` は `refs/pull/<N>/merge` を detached で置くのが通常)、ベースブランチ解決失敗、PR モードで `OWNER` / `REPO` / `PR_NUMBER` が空、Step 3 の PR モードで `git show` / `gh api` の **経路自体がどちらも使えず** head 側を読めない (候補ファイルが存在しないのは正常系であってこれには当たらない)、Step 4 の PR モードで差分取得不能など) は `{"error":"<人間向けメッセージ>"}` **だけ** を Step 6 と同じ手順で `HANDOFF_PATH` に書き出し、最終メッセージでは「`<HANDOFF_PATH>` を読んで error 分岐に従え」という継続指示を返す。
 
 ## 守ること
 
@@ -552,9 +554,6 @@ Step 2〜4 で得た方針 / 観点 / 差分 (+ PR モードで渡された `EXI
 - 作業ツリー / ローカルブランチを書き換える git 操作 (`git checkout` / `git reset` / `git commit` / `git push` / `git pull` 等) は使わない。read-only の git コマンド (`git rev-parse` / `git log` / `git diff` / `git show` / `git cat-file` / `git ls-remote` / `git symbolic-ref` / `git remote get-url`) のみ。**この禁止は本 skill 自身の作業ツリー / ローカル ref に対するもの**であり、Step 5-2 で ref range (または PR URL) を target として渡した `code-review` が自身の責務でレビュー対象を取得することは妨げない。PR モードでは作業ツリーの状態に関係なく code-review を併用する (Step 5-2 PR モード参照)。ref range を渡す `branch` モードは read-only fetch 済み object に対するローカル `git diff` で review するだけで checkout を伴わないため、この禁止に抵触しない。
   - **例外: PR ref / base ブランチ / default branch の read-only fetch は許可** — `git fetch origin refs/pull/<PR_NUMBER>/head` (フォーク PR でも可)、base/default ブランチの `git fetch origin <ref>`、cross-repo の `git fetch https://github.com/<OWNER>/<REPO>.git <refspec>`、および `git ls-remote --symref origin HEAD` (default branch 判定) は、いずれも `FETCH_HEAD` / remote-tracking ref のみを更新し現ブランチ・作業ツリー・ローカルブランチを一切変えない read-only 操作なので許容する (Step 1 の head/base SHA 解決、Step 4 の差分取得、Step 5-2 の ref range target で使う)。取得した SHA は `git diff <BASE_SHA>...<HEAD_SHA>` / `git show <SHA>:<path>` 等の参照にのみ使い、`checkout` 等でローカルに反映しない。`git pull` (= fetch + merge/rebase で作業ツリーを進める) は引き続き禁止。
 - CI failure log の **収集** や reviewThreads の **取得** は本 skill では行わない (caller が `CI_FAILURE_CONTEXT` / `EXISTING_THREADS_CONTEXT` 経由で渡す前提)。
-- AI 自動投稿マーカーと機械可読サマリ行 (`<!-- AI-REVIEW-RESULT: ... -->` / `<!-- AI-REVIEW-EXTERNAL: ... -->` / `<!-- AI-REVIEW-ESCALATE: ... -->`) は `body` に付けない (いずれも `post-pr-review` が prepend する。本 skill の責務は `label_counts` / `external_review` / `escalation` を算出して渡すところまで)。
-- **エスカレーション判定 (5-4) をゲートに転用しない**。`escalate: true` でも `event` は `"COMMENT"` のまま (`REQUEST_CHANGES` にしない) で、レビュアーの追加は caller (CI) の責務。本 skill はレビュアー追加やアサインを行わない。
-- **エスカレーションの判定基準を本 skill に埋め込まない**。基準は Step 3 のプロジェクト指示ファイルの専用見出し (`エスカレーション基準`) 配下にのみ置き、見出しが無い caller では判定せず `escalate: false` を返す (後方互換)。**ただし差分が root の 4 候補または任意階層の `REVIEW.md` を触っている回は 5-4 の自己回避防止の例外に従い、base 側も突き合わせてから結論する**。
+- **エスカレーション判定 (5-4) をゲートに転用しない**。`escalate: true` でも `event` は `"COMMENT"` のままで、レビュアーの追加やアサインも行わない (caller / CI の責務)。
 - `Write` ツールでのファイル出力は **`HANDOFF_PATH` への完成 JSON / error JSON (Step 6 / 失敗時) と、5-3 で `finalize-comments.sh` に渡す入力 JSON の書き出しのみ許可**。markdown 等それ以外の Write は行わない。
-- **最終メッセージに自己完結 JSON を出さない**。最終メッセージは常に「`HANDOFF_PATH` を `Read` して続行せよ」という継続指示文にする (停止バグ防止。詳細は Step 6 / 冒頭概要)。
-- **外部レビュー併用 (5-2) を黙って落とさない**。`code-review` が `disable-model-invocation` で呼べないこと・Agent ツールが無いこと・`gh` が 403 であることは **いずれも 5-1 単独へ退化する理由にならない** (解決順 2 の `scan-diff-findings` はこれらに依存しない)。それでも 1 系統も併用できなかった場合は、5-5 の開示文を `body` に **必ず** 入れる (未併用のまま無言で完了しない)。
+- **外部レビュー併用 (5-2) を黙って落とさない** (退化してよい条件は 5-2「退化条件の厳格化」、未併用時の開示は 5-5)。

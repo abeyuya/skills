@@ -191,6 +191,102 @@ eq "event 固定" '.event' "COMMENT"
 eq "warning" '.warnings[0].action' "forced_comment" report
 
 # ---------------------------------------------------------------------------
+# HANDOFF_PATH: compose-review の完成 JSON をそのまま渡す経路
+# mktemp を下の cd に入れ子にしない (失敗しても `cd ""` は成功するので、trap が cwd を消す)
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-build-review-payload.XXXXXXXX")"
+trap 'rm -rf "$tmp_dir"' EXIT
+# スクリプトは解決済みのパスを返すので、出力先の比較のために揃える (macOS の TMPDIR は symlink で末尾スラッシュ付き)
+tmp_dir="$(cd "$tmp_dir" && pwd -P)"
+HANDOFF="$tmp_dir/hand off.json"
+SHA=0123456789abcdef0123456789abcdef01234567
+OTHER_SHA=89abcdef0123456789abcdef0123456789abcdef
+UUID=01234567-89ab-cdef-0123-456789abcdef
+FULL='{"mode":"pr","body":"総括","event":"COMMENT","commit_id":"'"$SHA"'",
+  "comments":[{"path":"a","line":1,"side":"RIGHT","body":"[must] x"}],
+  "label_counts":{"must":1,"should":2,"nit":0,"question":0,"pre_existing":0,"other":0},
+  "external_review":{"skill":"none","mode":null,"verify_degraded":null,"finders":0,"finders_expected":0,"findings":0,"omitted":0,"reason":"理由"},
+  "escalation":{"escalate":false,"reasons":[]}}'
+RESULT_LINE='<!-- AI-REVIEW-RESULT: must=1 should=2 nit=0 question=0 pre_existing=0 other=0 -->'
+EXTERNAL_LINE='<!-- AI-REVIEW-EXTERNAL: skill=none mode=null verify_degraded=null finders=0/0 findings=0 omitted=0 -->'
+
+# run_handoff <case名> <FULL に適用する jq 式> [追加の引数...]
+run_handoff() {
+  current="$1"
+  printf '%s\n' "$FULL" | jq "$2" > "$HANDOFF"
+  shift 2
+  if ! report="$(bash "$BUILD" HANDOFF_PATH="$HANDOFF" "$@")"; then
+    ng "スクリプトが非 0 で終了した"
+    report='{}'
+    payload='{}'
+    return
+  fi
+  payload="$(cat "$(printf '%s\n' "$report" | jq -r .payload_path)")"
+}
+
+run_handoff "HANDOFF escalate=false は行を出さない" '.' COMMIT_ID="$SHA"
+eq "機械可読行" "$LINES" "$(printf '%s\n%s' "$RESULT_LINE" "$EXTERNAL_LINE")"
+eq "escalate absent" '.lines.escalate' "absent" report
+eq "warnings なし" '.warnings | length' "0" report
+eq "commit_id" '.commit_id' "$SHA"
+eq "キー集合" 'keys | join(",")' "body,comments,commit_id,event"
+eq "body の末尾は総括のまま" '.body | split("\n\n---\n\n")[1]' "総括"
+if [ "$(dirname "$(printf '%s\n' "$report" | jq -r .payload_path)")" != "$tmp_dir" ]; then ok; else ng "ハンドオフと同じディレクトリに書いた"; fi
+
+run_handoff "HANDOFF escalate=true + DELEGATION_ID" '.escalation = {escalate: true, reasons: ["a\nb", "c"]}' COMMIT_ID="$SHA" DELEGATION_ID="$UUID"
+eq "機械可読行" "$LINES" "$(printf '%s\n%s\n%s' "$RESULT_LINE" "$EXTERNAL_LINE" '<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->')"
+eq "マーカーは末尾の独立した 1 行" '.body | split("\n") | "\(.[-2])|\(.[-1])"' "|<!-- delegate-pr-review:request=$UUID -->"
+
+run_handoff "HANDOFF error が null なら正常" '.error = null' COMMIT_ID="$SHA"
+eq "commit_id" '.commit_id' "$SHA"
+eq "warnings なし" '.warnings | length' "0" report
+
+run_handoff "HANDOFF 必須キーの欠落は missing で続行" 'del(.commit_id, .label_counts, .external_review, .escalation)' COMMIT_ID="$SHA"
+eq "warnings" '.warnings | map("\(.input) \(.action)") | join(",")' "COMMIT_ID missing,LABEL_COUNTS missing,EXTERNAL_REVIEW missing,ESCALATION missing" report
+eq "commit_id を補う" '.commit_id' "$SHA"
+eq "機械可読行 (comments 集計のみ)" "$LINES" '<!-- AI-REVIEW-RESULT: must=1 should=0 nit=0 question=0 pre_existing=0 other=0 -->'
+
+run_handoff "HANDOFF commit_id が空文字なら COMMIT_ID で補う" '.commit_id = ""' COMMIT_ID="$SHA"
+eq "commit_id" '.commit_id' "$SHA"
+
+run_handoff "HANDOFF commit_id が無く COMMIT_ID も渡さない" 'del(.commit_id)'
+eq "commit_id を送らない" 'has("commit_id")' "false"
+eq "warnings" '.warnings | map("\(.input) \(.action)") | join(",")' "COMMIT_ID missing" report
+
+run_handoff "HANDOFF 壊れた値は既存の異常系と同じ" '.escalation.escalate = "false" | .external_review.mode = "turbo"'
+eq "warnings" '.warnings | map("\(.input) \(.action)") | join(",")' "EXTERNAL_REVIEW line_omitted,ESCALATION line_omitted" report
+eq "機械可読行" "$LINES" "$RESULT_LINE"
+
+# expect_exit2 <引数...>: exit 2 で、stdout に何も出さない
+expect_exit2() {
+  local out rc
+  set +e
+  out="$(bash "$BUILD" "$@" 2>/dev/null)"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 2 ] && [ -z "$out" ]; then ok; else ng "$*: exit $rc / stdout <$out>"; fi
+}
+# reject <case名> <FULL に適用する jq 式> [追加の引数...]
+reject() {
+  current="$1"
+  printf '%s\n' "$FULL" | jq "$2" > "$HANDOFF"
+  shift 2
+  expect_exit2 HANDOFF_PATH="$HANDOFF" "$@"
+}
+reject "HANDOFF error JSON" '{error: "取得失敗"}'
+reject "HANDOFF error があれば本文が揃っていても投稿しない" '.error = "取得失敗"'
+reject "HANDOFF ローカルモード" '.mode = "local"'
+reject "HANDOFF mode 欠落" 'del(.mode)'
+reject "HANDOFF body 欠落" 'del(.body)' DELEGATION_ID="$UUID"
+reject "HANDOFF comments 欠落" 'del(.comments)'
+reject "HANDOFF レビューした head が COMMIT_ID と違う" '.' COMMIT_ID="$OTHER_SHA"
+reject "HANDOFF COMMIT_ID が SHA でない" 'del(.commit_id)' COMMIT_ID=FETCH_HEAD
+reject "HANDOFF DELEGATION_ID の形式不正" '.' DELEGATION_ID="$(printf '%s' "$UUID" | tr a-f A-F)"
+reject "HANDOFF 未知の引数" '.' LABEL_COUNTS='{}'
+
+current="HANDOFF_PATH が無い / 空 / ファイル不在"
+for arg in "COMMIT_ID=$SHA" "HANDOFF_PATH=" "HANDOFF_PATH=$tmp_dir/none.json"; do expect_exit2 "$arg"; done
+
+# ---------------------------------------------------------------------------
 current="入力不正は exit 2 で payload を書かない"
 for bad in '{"comments":[]}' '{"body":"b","comments":{}}' '{"body":"b"}' 'not json'; do
   input="$(bash "$BUILD" --init)"

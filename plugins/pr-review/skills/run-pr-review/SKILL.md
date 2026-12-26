@@ -5,15 +5,7 @@ description: PR レビュー全体を 1 コマンドで実行する thin orchest
 
 # run-pr-review skill
 
-PR レビュー一式 (PR 情報取得 → compose-review でレビュー本文生成 → post-pr-review で投稿 → resolve-pr-threads で過去スレッド整理) を **1 つの skill 呼び出しで完結** させる thin orchestrator。
-
-`compose-review` は **sub-agent を立てず現在コンテキストで直接呼ぶ** (Step 3 参照)。理由は次の 3 つ:
-
-1. **結果を同期的に受け取る必要がある**: ホストは sub-agent を background 化することがある (`run_in_background: false` が無視される事例をリモート実行環境で実測。`scan-diff-findings` Step 2)。`compose-review` が background 化されると本 skill は完了を待ってターンを明け渡すしかなく、headless CI ではそのまま投稿されずに終わりうる。finder の background 化は `compose-review` 5-1 の自前レビューが取りこぼしを補うが、`compose-review` 自体の background 化を補う仕組みは無い。
-2. **手動 `/code-review` の findings を採用する運用** (`compose-review` 5-2「`code-review` の呼び出し可能性判定」の例外) は、同じコンテキストに findings が残っていることが前提。sub-agent からは親のコンテキストが見えない。
-3. Agent ツールを持たない caller / ホストでも同じ手順で動き、sub-agent 起動のオーバーヘッドも無い。
-
-「外部レビューの fan-out を成立させるため」は理由ではない。sub-agent のネスト起動が可能なので (既定でメイン会話から 3 階層まで。`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` で変更可)、上限の範囲内なら sub-agent の中でも fan-out は動く。トレードオフとして、大きい PR 差分 + 外部レビューの実行が orchestrator のコンテキストを膨らませる点は許容する。
+PR レビュー一式 (PR 情報取得 → `compose-review` でレビュー本文生成 → `post-pr-review` で投稿 → `resolve-pr-threads` で過去スレッド整理) を **1 つの skill 呼び出しで完結** させる thin orchestrator。3 つの skill はいずれも **現在のコンテキストで Skill ツールから直接** 呼び、同等の処理を本 skill で再実装しない。レビュー方針 (重要度ラベル / プロジェクト指示ファイル / 外部レビューの併用) は `compose-review` の責務。
 
 ## 入力 (任意, caller から prompt 経由で渡される想定)
 
@@ -24,13 +16,9 @@ PR レビュー一式 (PR 情報取得 → compose-review でレビュー本文�
 - `THREAD_RESOLVE_SCOPE`: `resolve-pr-threads` に渡す resolve 範囲。`all` / `own` / `none`。省略時は `all`。
 - `SELF_LOGIN` (任意, `THREAD_RESOLVE_SCOPE=own` 時): 自身を判定するための `author.login`。caller が判明していれば渡す。Step 5 で `resolve-pr-threads` に転送される。
 - `EXPECTED_HEAD_SHA` (任意): 委譲元が確定したレビュー対象の 40 桁小文字 hex SHA。指定時は Step 2 と投稿直前に API の現 head と照合する。不一致なら投稿・resolve をせず停止する。
-- `DELEGATION_ID` (任意): 委譲依頼の小文字 UUID。指定時は Step 4 で Review 本文に識別マーカーを付ける。`EXPECTED_HEAD_SHA` と組にして渡す。不正な形式や片方だけの指定は API 書き込み前にエラー停止する。両方未指定なら従来の手順を使う。
-
-caller プロジェクト固有の方針 (技術観点 / スタイル上書き / 全方針置換) は **プロジェクト指示ファイル** に置く運用。読み込み手順は `compose-review` skill 側に集約しているため、本 skill では扱わない。
+- `DELEGATION_ID` (任意): 委譲依頼の小文字 UUID (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)。指定時は `post-pr-review` が Review 本文に識別マーカーを付ける。`EXPECTED_HEAD_SHA` と組にして渡す。2 つの形式と組は最初に検証し、不正な形式や片方だけの指定はエラー停止する。両方未指定なら従来の手順を使う。
 
 ## 手順
-
-`EXPECTED_HEAD_SHA` / `DELEGATION_ID` が渡された場合は上記の形式と組を先に検証する。依頼 ID は `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` と一致する値だけを受け付ける。
 
 ### Step 1. PR 識別情報と GitHub アクセスチャネルを確定する
 
@@ -101,7 +89,8 @@ caller から渡されていればそれを使う。未指定なら現在のブ�
   - `CHANNEL=gh`: `gh pr view <PR_NUMBER> --repo <OWNER>/<REPO> --json title,body,headRefName,headRefOid,baseRefName,statusCheckRollup` (CI 状態 `statusCheckRollup` も同時に取れる)。
   - `CHANNEL=mcp`: PR 読み取りツール (現行は `pull_request_read`) を method=`get` で呼ぶ (`head.sha` = headRefOid 相当 / `head.ref` = headRefName 相当 / `base.ref` = baseRefName 相当)。
   - `CHANNEL=gh-rest`: `gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER> --jq '{title, body, headRefName: .head.ref, headRefOid: .head.sha, baseRefName: .base.ref}'`。CI 状態は下記「CI 状態と失敗ログ」で別に取る。
-  - head SHA (`headRefOid`) を控え、Step 4 で `post-pr-review` の `COMMIT_ID` 引数 (force-push / rebase での行ズレによる誤コメント防止) として常時転送する。**ただし `compose-review` が返した `commit_id` が控えた値と異なる場合は、Step 2 と同じ経路 (`CHANNEL` に応じた上記の PR メタ情報の取得) で head SHA を取り直し、`compose-review` の `commit_id` と一致すればそれを転送する** (`compose-review` は Step 1 で force-push を検知すると head を取り直すが、`gh` が使えない環境では API と突き合わせずに決めているため、投稿前に本 skill 側で裏を取る)。**一致しなければ投稿せず停止し、Step 6 で再実行を促す** — API の現 head に差し替えて投稿すると、レビューした差分 (`compose-review` の `commit_id`) と投稿先の head がずれ、コメントの anchor と CI の head SHA 照合が崩れるため。`compose-review` が `commit_id` を返さなかった回だけ控えた `headRefOid` を使う。**`COMMIT_ID` の値の決め方の正典はこの箇条** (Step 4 はここを参照する)。`baseRefName` (PR の base ブランチ名) も控え、Step 3 で `compose-review` の `BASE_BRANCH` として転送する (非 default base の PR で compose-review が git 主経路の base を default branch に誤推定し差分範囲がズレるのを防ぐ)。
+  - head SHA (`headRefOid`) を控える。Step 3 で `compose-review` の `COMMIT_ID` に渡し、戻り後に投稿先の head を決める材料にする。
+  - `baseRefName` (PR の base ブランチ名) も控え、Step 3 で `BASE_BRANCH` として渡す (非 default base の PR で `compose-review` が base を default branch と誤推定し、差分範囲がズレるのを防ぐ)。
 - **既存レビュー / コメント** (compose-review に渡す重複指摘抑制用 context):
   - `CHANNEL=gh`: GraphQL で `reviewThreads` を取得する。GraphQL は `-f owner=<OWNER> -f name=<REPO> -F number=<PR_NUMBER>` で渡す (`owner` / `name` は文字列のまま送る `-f`。`-F` は `2048` / `true` / `null` のような値を数値・真偽値・null に変換し、`String!` 変数と型が合わずに失敗する。`number` は `Int!` なので `-F`)。`reviewThreads(first: 100)` は API の 1 ページ上限なので、`pageInfo { hasNextPage endCursor }` を取得し `hasNextPage` が `true` の間 `-F after=<endCursor>` で全件取得する。各スレッドの `path` / `line` / `comments.nodes[].body` まで取る。
   - `CHANNEL=mcp`: PR 読み取りツールを method=`get_review_comments` で呼ぶ。スレッド単位で `path` / `line` / 各コメント `body` が返る。`pageInfo.hasNextPage` が `true` の間 `after=<endCursor>` を付けて全件取得する (`perPage` は最大 100)。
@@ -113,17 +102,15 @@ caller から渡されていればそれを使う。未指定なら現在のブ�
   - `CHANNEL=gh-rest`: `CHANNEL=mcp` と同じく check runs と combined commit status の両方を見る。check runs は `gh api "repos/<OWNER>/<REPO>/commits/<headRefOid>/check-runs?per_page=100&page=<N>"` を返った `check_runs` が 100 件未満になるまで取り、commit status は `gh api "repos/<OWNER>/<REPO>/commits/<headRefOid>/status?per_page=100&page=<N>"` を返った `statuses` が 100 件未満になるまで取る。上の「失敗」に当たるものについて、`details_url` / `target_url` から `RUN_ID` / `JOB_ID` を取る (URL 形式と外部 CI の扱いは `CHANNEL=mcp` と同じ)。GitHub Actions の失敗ジョブごとに `gh api repos/<OWNER>/<REPO>/actions/jobs/<JOB_ID>/logs > <一時ファイル>` でログを取り、exit code が 0 のときだけその末尾 500 行 (`tail -n 500 <一時ファイル>`) を読む (パイプで `tail` に渡すと gh の失敗が exit code に出ず、エラー本文をログと取り違えるため)。失敗したら、そのジョブは `CI_FAILURE_CONTEXT` に「ログを取得できなかった」と書く。URL に `JOB_ID` が無い旧形式では、`RUN_ID` ごとに 1 回だけ `gh api "repos/<OWNER>/<REPO>/actions/runs/<RUN_ID>/jobs?filter=latest&per_page=100&page=<N>"` を返った `jobs` が 100 件未満になるまで呼んで `conclusion` が上の「失敗」に当たるジョブの `id` を取り、同じくジョブごとにログを読む。
   - 整形 (チャネル共通): 要点を **`CI_FAILURE_CONTEXT`** として整形する: 1 失敗ごとに `<ジョブ名>: <失敗箇所抜粋 1〜数行>` を 1 ブロックとし、空行で区切って連結する。ANSI escape は除去し、全体は 2000 文字以内に丸める (超過分は `(...truncated)` で打ち切る)。本値の中に `^[A-Z_]+=` 行頭パターン (例: `ENV=production`) があれば、compose-review 側の KEY=VALUE parser を破壊しないよう先頭にスペース 1 文字をインデントして escape する。失敗ジョブが無ければ本値は組み立てず、Step 3 で行ごと省略する。
 
-### Step 3. `compose-review` でレビュー本文を生成する (sub-agent を立てず現在コンテキストで直接呼ぶ)
+### Step 3. `compose-review` でレビュー本文を生成する
 
-`Skill` ツール (`skill: "compose-review"`) を **現在のコンテキストで直接** 呼び出す。**Task / Agent ツールで sub-agent を spawn しない** — background 化されると結果を同期的に受け取れず投稿前に停止しうるため、および手動 `/code-review` の findings を `compose-review` がコンテキスト上で採用できなくなるため (冒頭の理由 1〜3)。レビュー方針の読み込み (`/pr-review-style-reference` / プロジェクト指示ファイル) ・差分取得・外部レビュースキル併用・本文生成は `compose-review` に委譲し、本 skill 側で再実装しない。
+Skill ツール (`skill: "compose-review"`) を **現在のコンテキストで直接** 呼び出す。Task / Agent ツールで sub-agent を spawn しない (理由は `compose-review`「caller 向け呼び出し契約」)。
 
-#### 外部レビューの手動併用 (任意, ユーザー向け運用)
-
-`compose-review` Step 5-2 が `code-review` を自動で使う条件と、使えないときに同一セッションで先に `/code-review` を手動実行してその findings を併用する手順は、`compose-review` 5-2「`code-review` の呼び出し可能性判定」を参照 (正典)。本 skill 側で `code-review` を呼ぶ実装は持たない (Step 5-2 の責務)。
+`compose-review` Step 5-2 が `code-review` を自動で使う条件と、使えないときに `/code-review` を先に手動実行して併用する手順は、`compose-review` 5-2「`code-review` の呼び出し可能性判定」を参照。
 
 #### 渡す引数
 
-`compose-review` に以下を `KEY=VALUE` で渡す (未取得 / 空の行は省略する)。`HANDOFF_PATH` は本 step で生成する **未作成のパス文字列** (例: `/tmp/compose-review-pr-<PR_NUMBER>-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json`、`UTCタイムスタンプ` は `date -u +%Y%m%dT%H%M%SZ`)。同一秒の再呼び出しでの衝突を避けるため `compose-review` の既定パスと同様にランダムサフィックスを付ける。**ファイルは作らずパス文字列を組み立てるだけ** にする (空ファイルを先に作ると `compose-review` の `Write` が事前 `Read` を要求して書き出しに失敗するため)。長文 value (`EXISTING_THREADS_CONTEXT` / `CI_FAILURE_CONTEXT`) は短い key より後 (末尾) に置く (`compose-review` の KEY=VALUE parser が次の `^[A-Z_]+=` 行までを value とするため、末尾配置で早期切断を防ぐ):
+以下を `KEY=VALUE` で渡す (未取得 / 空の行は省略する)。`HANDOFF_PATH` は `/tmp/compose-review-pr-<PR_NUMBER>-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json` の形で **パス文字列だけ** を組み立てる (ファイルは作らない。`compose-review`「入力」節)。長文 value (`EXISTING_THREADS_CONTEXT` / `CI_FAILURE_CONTEXT`) は末尾に置く:
 
 ```
 MODE=pr
@@ -133,52 +120,41 @@ PR_NUMBER=<PR_NUMBER>
 COMMIT_ID=<Step 2 で取得した headRefOid>
 BASE_BRANCH=<Step 2 で取得した baseRefName>
 MAX_INLINE_COMMENTS=<値>
-HANDOFF_PATH=<本 step で生成した /tmp/compose-review-pr-<PR_NUMBER>-<UTCタイムスタンプ>-<ランダム英数字>.json のパス文字列>
+HANDOFF_PATH=<組み立てたパス文字列>
 EXISTING_THREADS_CONTEXT=<Step 2 で組み立てたテキスト>
 CI_FAILURE_CONTEXT=<Step 2 で組み立てたテキスト>
 ```
 
-#### 戻り値の扱い
+#### 戻った後
 
-`compose-review` は完成 JSON を `HANDOFF_PATH` に書き出し、最終メッセージとして「`HANDOFF_PATH` を `Read` して続行せよ」という継続指示を返す。`compose-review` の完了は本 skill の途中経過なので、戻ったら `Read` ツールで `HANDOFF_PATH` (本 skill が Step 3 で渡したパス) を読み、同じ応答の中で Step 4 → Step 5 → Step 6 まで続ける。現在コンテキストでの直接呼びには Task ツールのような戻り境界が無く、ここで応答を終えると PR に何も投稿されないまま止まる。
+`compose-review` の完了は本 skill の途中経過。**応答を終えずに**、同じ応答の中で Step 6 まで続ける。まず次のコマンドで、投稿前の判定と Step 6 の報告に使う値だけを読む (完成 JSON 自体は Step 4 でパスのまま渡すので、本文や指摘を読み直さない):
 
-`Read` で取得した `HANDOFF_PATH` の中身は PR モードの JSON (`mode` / `body` / `event` / `comments[]` / `label_counts` / `external_review` / `escalation` / `commit_id`) または error JSON。これを parse して各フィールドを読み取り、後続 step に渡す:
+```bash
+jq '{error, mode, commit_id, inline_comments: (.comments | length), external_review, escalation}' '<HANDOFF_PATH>'
+```
 
-- **`{"error": ...}` だけだった場合** → Step 4 / 5 は実行せず停止し、Step 6 の caller 報告でそのメッセージを転送する。
-- **`HANDOFF_PATH` の `Read` が失敗した (file-not-found 等。compose-review が JSON を書き出す前に停止した場合に起こりうる)、`mode` が `"pr"` でない、または JSON として読めない (壊れている / 必須フィールド `body`・`event`・`comments` の欠落) 場合** → 整合性エラーとして Step 4 / 5 は実行せず停止し、Step 6 で「compose-review のハンドオフ JSON が取得できなかった / 想定形式でなかった」旨を caller に報告する (壊れた / 欠落した入力のまま post-pr-review へ進めない)。
-- **正常時** → `body` / `event` / `comments` / `label_counts` / `external_review` / `escalation` / `commit_id` を Step 4 に渡し、**Step 4 → Step 5 → Step 6 を順に必ず実行する**。**唯一の例外は Step 2 の head SHA 照合で停止した回**: `compose-review` の `commit_id` が控えた `headRefOid` と異なり、API で取り直した現 head とも一致しなかった場合は、Step 4 (投稿) と Step 5 (resolve) を **両方とも実行せず** Step 6 だけを行う (ずれた head に投稿しないため。resolve も現 head に対するレビューを前提にしているので同じく行わない)。`commit_id` は差分なし時も含めて compose-review 側で **必須** (契約上)。万一欠落しているなら整合性違反としてログに 1 行記録した上で、Step 2 で取得済の `headRefOid` を defensive fallback として使う (Review 投稿自体は継続する)。
-  - `external_review` も compose-review 側で必須 (契約上) だが、**欠落 / 壊れていても投稿は止めない**。本 skill は **欠落しているかどうかだけ** を見る (値が正しいかは判定しない。判定は `post-pr-review` のスクリプトに一元化している)。**欠落** なら `EXTERNAL_REVIEW` を渡さずに `post-pr-review` を呼び (`AI-REVIEW-EXTERNAL` 行が省略される)、Step 6 の報告では外部レビュー行を `不明 (compose-review が external_review を返さず)` と明記する。**それ以外** は値を直さず **そのまま** 1 行 JSON にして `EXTERNAL_REVIEW` として渡す。値が壊れていればスクリプトが行を省略し、`EXTERNAL_REVIEW` の `line_omitted` 警告を返す (Step 6 の扱い参照)。**黙って省略しない** — 「情報なし」と「正常併用」を取り違えさせないため。
-  - `escalation` も compose-review 側で必須 (契約上) だが、**欠落 / 壊れていても投稿は止めない**。`external_review` と同じく本 skill は **欠落しているかどうかだけ** を見る。**欠落** なら `ESCALATION` を渡さずに `post-pr-review` を呼び (`AI-REVIEW-ESCALATE` 行が省略される)、Step 6 の報告では「エスカレーション判定: 不明 (compose-review が escalation を返さず)」と 1 行明記する。`escalate` が boolean の `false` なら Step 4 の規則どおり渡さない。**それ以外** (`escalate: true` に加え、壊れた値も含む) は直さず **そのまま** `ESCALATION` として渡す。値が壊れていればスクリプトが行を省略し、`ESCALATION` の `line_omitted` 警告を返すので、Review body は渡さない場合と同じになる (Step 6 の扱い参照)。**黙って省略しない** — 「判定なし」と「判定した結果エスカレーション不要」を取り違えさせないため。
-  - `label_counts` も compose-review 側で必須 (契約上) だが、**欠落 / 壊れていても投稿は止めない**。本 skill は **欠落しているかどうかだけ** を見る。**欠落** なら `LABEL_COUNTS` を渡さず `post-pr-review` 側の `comments[]` 集計にフォールバックさせ、その旨を Step 6 の報告に 1 行添える。**それ以外** は直さず **そのまま** `LABEL_COUNTS` として渡す (壊れていれば スクリプトが `comments[]` 集計にフォールバックし、`fallback_to_comments` 警告を返すので、それを Step 6 に転記する)。どちらの場合も `MAX_INLINE_COMMENTS` 省略分は機械可読サマリ行の件数に反映されないが、**「`must=0` かつ `should=0`」という複合条件での判定は安全側に倒れる**。`should` 単独では倒れないため個々の件数を根拠にしないこと (詳細は `post-pr-review` の `references/machine-readable-lines.md`)。
+- **ファイルが無い / JSON として読めない / `error` がある / `mode` が `"pr"` でない** → Step 4 / 5 を行わず Step 6 へ進み、`error` の内容か「compose-review のハンドオフ JSON が取得できなかった / 想定形式でなかった」旨を報告する。
+- **それ以外** → 投稿先の head SHA (Step 4 の `COMMIT_ID`) を決める。API の現 head は Step 2 と同じ経路で取り直す:
+  - `EXPECTED_HEAD_SHA` 指定時: 現 head を取り直し、現 head と `commit_id` がともに `EXPECTED_HEAD_SHA` と一致すればその値 (`commit_id` の欠落は不一致として扱う)。
+  - 未指定で、`commit_id` が Step 2 の `headRefOid` と一致する (または `commit_id` が無い): `headRefOid`。
+  - 未指定で、一致しない (`compose-review` が force-push を検知して head を取り直した回): 現 head を取り直し、`commit_id` と一致すればその値。
+  - **当てはまらない回と、現 head を取得できない回は、投稿も resolve もせず** Step 6 へ進み、再実行を促す。現 head に差し替えて投稿すると、レビューした差分と投稿先の head がずれ、コメントの anchor と CI の head SHA 照合が崩れるため。
 
 ### Step 4. `post-pr-review` skill でレビューを投稿する
 
-`EXPECTED_HEAD_SHA` 指定時は、投稿の直前に Step 2 と同じ API から head を再取得する。現 head と `compose-review` の `commit_id` がともに `EXPECTED_HEAD_SHA` と一致することを必須にし、不一致・取得不能・`commit_id` 欠落なら投稿も Step 5 の resolve もせず Step 6 へ進む。この場合は SHA の取り直しや defensive fallback で依頼対象を変えない。
+`post-pr-review` を Skill ツールで呼び、次を渡す。`compose-review` の値を分解・加工して渡さない (機械可読行の付与・件数集計・欠落や壊れた値の扱い・委譲マーカーの付与は `post-pr-review` のスクリプトが行う):
 
-`DELEGATION_ID` 指定時は、`compose-review` から受け取った `body` の末尾に空行と `<!-- delegate-pr-review:request=<DELEGATION_ID> -->` の独立した 1 行を付けて渡す。このマーカーは依頼識別用で、`AI-REVIEW-RESULT` 等の公開契約は変えない。他の payload 値は加工しない。
+```
+OWNER=<OWNER>
+REPO=<REPO>
+PR_NUMBER=<PR_NUMBER>
+CHANNEL=<Step 1 の CHANNEL>
+HANDOFF_PATH=<Step 3 で渡したパス>
+COMMIT_ID=<Step 3 で決めた head SHA>
+DELEGATION_ID=<入力で渡された回だけ>
+```
 
-Step 1 の `OWNER` / `REPO` / `PR_NUMBER` / `CHANNEL` と Step 3 で得たレビュー本文を `post-pr-review` skill に Skill ツール経由で渡し、**1 つの Review として** 投稿する (CHANNEL に応じた投稿方式は `post-pr-review` の責務。本 skill では再実装しない)。`gh pr comment` / `gh pr review` / MCP の個別コメント投稿ツールでの個別投稿はしない。
-
-`compose-review` 出力 → `post-pr-review` 入力の対応 (加えて Step 1 の `CHANNEL` を `CHANNEL=<値>` としてそのまま転送する):
-
-| compose-review 出力 | post-pr-review 入力 |
-|---|---|
-| `body` | `body` |
-| `event` | `event` |
-| `comments` | `comments` |
-| `label_counts` | `LABEL_COUNTS` (1 行の JSON 文字列として渡す。例: `LABEL_COUNTS={"must":1,"should":2,"nit":0,"question":0,"pre_existing":0,"other":0}`) |
-| `commit_id` | `COMMIT_ID` |
-| `mode` | (転送しない / 本 skill が `"pr"` 整合性チェック後に破棄。post-pr-review は `mode` を受け付けないため `--input` に含めると 422 になる) |
-| `external_review` | `EXTERNAL_REVIEW` (1 行の JSON 文字列として渡す。例: `EXTERNAL_REVIEW={"skill":"scan-diff-findings","mode":"agent","verify_degraded":false,"finders":5,"finders_expected":5,"findings":9}`)。`post-pr-review` が Review body に `<!-- AI-REVIEW-EXTERNAL: ... -->` として埋め込むため、**GitHub 上にも外部レビュー併用の機械可読な痕跡が残る**。加えて本 skill 自身も Step 6 の報告に使う |
-| `escalation` | **`escalate` が `true` のときだけ** `ESCALATION` として渡す (`escalate` が boolean の `false` 以外 — 壊れた値を含む — ならそのまま渡す。Step 3 の戻り値の扱い参照) (1 行の JSON 文字列。例: `ESCALATION={"escalate":true,"reasons":["外部から見える挙動の変更: ...","共通部品の変更が複数画面へ波及: ..."]}`)。`post-pr-review` が Review body に `<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->` として埋め込み、CI はこの行を読んで該当者をレビュアーに追加できる。**レビュアーの追加は caller (CI) の責務** で、本 skill も `post-pr-review` も行わない (誰をアサインするかはプロジェクト固有)。`escalate` が `false` のときは **`ESCALATION` を渡さない** (下記参照)。転送の有無に関わらず本 skill 自身は Step 6 で常に 1 行報告する |
-
-`ESCALATION` を転送するときは **必ず 1 行の JSON にシリアライズする** (`reasons[]` の各要素から改行を除去する)。`reasons` は自由文 (レビュー対象の差分内容に影響されうる) なので、改行が混ざると後続行が別 key として解釈され `post-pr-review` の `KEY=VALUE` parse が壊れる (`LABEL_COUNTS` / `EXTERNAL_REVIEW` と同じ制約。`reason` 自由文を含む `EXTERNAL_REVIEW` より更に壊れやすい前提で扱う)。1 行に収められない場合は **`reasons` を空配列にして `escalate` だけを転送する** (行は `reasons=0` で出る。理由本文は `body` の `## エスカレーション` セクションに残るので情報は失われない)。
-
-`escalation` を **`escalate: true` の回だけ転送する**のは、エスカレーション基準を持たない caller (プロジェクト指示ファイルに基準の記載が無い = 大多数) の Review body に `AI-REVIEW-ESCALATE` 行を足さないため。`compose-review` は基準が無い回も `escalation` を `{"escalate": false, "reasons": []}` として **必ず返す** 契約 (フィールドを省略しない) なので、これを無条件に転送すると全 PR の Review body に `<!-- AI-REVIEW-ESCALATE: escalate=0 reasons=0 -->` が付き、この機能を使っていない caller の出力が変わってしまう。`escalate: false` は CI にとって何のアクションも生まない値 (レビュアー追加の信号は `escalate=1` のみ) なので、転送しないことで失われる情報は無い。**`escalate: false` だった回も Step 6 の報告では `エスカレーション: 不要` と 1 行出す** (黙って落とさない)。`escalation` の欠落 / 破損で転送しなかった回は「不要」ではなく `不明` と報告する (Step 3 の戻り値の扱い参照。両者を取り違えさせない)。
-
-`label_counts` の転送は **Review body の機械可読サマリ行 (`<!-- AI-REVIEW-RESULT: must=… -->`) の件数を正確にするため**に必要 (`post-pr-review` は `LABEL_COUNTS` が無ければ `comments[]` から集計するが、それでは `MAX_INLINE_COMMENTS` で省略された指摘が件数から落ちる)。サマリ行は CI (required status check 等) がパースする契約なので、`compose-review` が返した値をそのまま転送し、本 skill 側で再集計・加工しない。`COMMIT_ID` も CI が「head SHA に対するレビューか」を review の `commit_id` で判定する前提のため常時転送する。**値の決め方は Step 2 の head SHA の箇条に従う** (ここで別の規則を持たない。規則が 2 箇所にあると force-push race の回にどちらに従うかで転送値が揺れるため)。
-
-最終 Payload の組み立て (機械可読行の付与・件数集計。`post-pr-review` の `scripts/build-review-payload.sh` が担う) と投稿の実行 (`CHANNEL` に応じた `gh api .../reviews --input` または MCP での pending review 組み立て) は呼び先の `post-pr-review` 側で行うため、本 skill 側で先回りして Payload ファイルを書いたり API を叩いたりしない。上表の `LABEL_COUNTS` / `EXTERNAL_REVIEW` / `ESCALATION` は `compose-review` の値をそのまま渡せばよく、parse 可否の判定もスクリプトが行う (壊れた値を本 skill 側で直さない)。
+投稿できなかった回は Step 5 を行わず Step 6 へ進む。
 
 ### Step 5. `resolve-pr-threads` skill で過去スレッドを整理する
 
@@ -195,19 +171,13 @@ Step 1 の PR 識別情報 / `CHANNEL` と `THREAD_RESOLVE_SCOPE` (省略時 `al
 以下を簡潔に caller へ返す:
 
 - 投稿した Review の数値 ID・URL・`commit_id` (Step 4 のレスポンスから取得した値。取れなければ不明と明記し、時刻や同じ author から推測しない)。投稿後に Step 5 が失敗しても、この投稿結果を失敗理由と分けて返す。
-- インライン指摘件数 / ラベル別件数内訳 (優先度順、`[must]` / `[should]` 等、件数>0 のもの)
-- **外部レビュー併用の有無** (`compose-review` の `external_review` から。`skill != "none"` なら `<skill> (fan-out: <mode> / finder <finders>/<finders_expected> / findings <findings> 件)`。**`finders` または `finders_expected` が `null` の場合は `finder …` の部分を省く** (`fanout` を返さない `code-review` 等を併用した回では、`mode` の値や自動・手動を問わず必ず `null` になるため、`null/null` と描画すると取得不能なのか 0 観点なのか判別できない)。`mode="inline"` なら「独立性は限定的」、`mode="partial"` なら「観点欠落あり」、`mode="empty"` なら「外部は対象差分なしと判定」、`verify_degraded=true` なら「外部由来の指摘は未検証」を添える。`skill == "none"` なら `未併用 (<reason>)`。フィールド欠落時は `不明 (compose-review が external_review を返さず)`、`post-pr-review` が `EXTERNAL_REVIEW` の `line_omitted` 警告を返した場合は `不明 (compose-review の external_review が不正: <警告の reason>)` と明記する。「不正」かどうかは本 skill が判断せず、この警告の有無だけで決める)。外部レビュー併用は `compose-review` の主目的なので、退化したまま黙って完了していないかを caller が確認できるよう **常に 1 行報告する**。
-- **エスカレーション判定の結果** (`compose-review` の `escalation` から 1 行。`escalate: true` なら `エスカレーション: 要 (理由 <reasons の件数> 件)`、`false` なら `エスカレーション: 不要`。フィールド欠落なら `エスカレーション判定: 不明 (compose-review が escalation を返さず)`、`post-pr-review` が `ESCALATION` の `line_omitted` 警告を返した場合は `エスカレーション判定: 不明 (compose-review の escalation が不正: <警告の reason>)` と明記する。「不正」かどうかは本 skill が判断せず、この警告の有無だけで決める)。これは「その PR を人に見てもらうべきか」の信号なので、`escalate: true` の回を caller が見落とさないよう **常に 1 行報告する** (マージをブロックする判定ではない点も含意として変えない)
+- インライン指摘件数 (Step 3 の `inline_comments`) / ラベル別件数内訳 (`post-pr-review` の報告の `counts`。優先度順、件数>0 のもの)
+- **外部レビュー併用の有無** — `external_review` を `compose-review` Step 6「`external_review` の 1 行表示」の書式で **常に 1 行**。外部レビュー併用は `compose-review` の主目的なので、退化したまま黙って完了していないかを caller が確認できるようにするため。
+- **エスカレーション判定の結果** — **常に 1 行**。`escalate: true` なら `エスカレーション: 要 (理由 <reasons の件数> 件)`、`false` なら `エスカレーション: 不要`、欠落していれば `エスカレーション判定: 不明 (compose-review が escalation を返さず)`。「その PR を人に見てもらうべきか」の信号で、マージをブロックする判定ではない。
+- **`post-pr-review` が返した警告 (`warnings[]`) は 1 件 1 行で転記する**。`EXTERNAL_REVIEW` / `ESCALATION` が `line_omitted` の回は、上の 2 行も `不明 (compose-review の値が不正: <警告の reason>)` にする。`ESCALATION` の行が落ちた回は、CI のレビュアー追加が発火していない。
 - resolve したスレッド件数 (Step 5 の戻り値)。`resolve-pr-threads` が gh-rest のため見送ったと返した回 (`THREAD_RESOLVE_SCOPE=none` で skip した回は除く) は件数の代わりに「過去スレッドの resolve は見送った (gh の GraphQL が使えず GitHub MCP も無いため。resolve するには GitHub MCP を接続して `resolve-pr-threads` を単独で実行するか、人が resolve する。`run-pr-review` 全体を再実行すると Review がもう 1 つ投稿される)」と 1 行明記する
-- **Step 2 の head SHA 照合で停止した場合は、投稿も resolve もしていないことを先頭に明記する** (レビューした head / API の現 head の両 SHA を 1 行で併記し、再実行を促す。Review URL・インライン指摘件数・resolve 件数はこの回は出さない。外部レビュー併用とエスカレーション判定の行は `compose-review` の結果としてこの回も出す)
-- `label_counts` が欠落していて `LABEL_COUNTS` を渡さなかった場合はその旨 1 行 (機械可読サマリ行が `comments[]` 集計にフォールバックしたことの申告。壊れた値を渡した回は下記の警告の転記で兼ねる)
-- **`post-pr-review` が警告 (スクリプトの `warnings[]`。`line_omitted` = 機械可読行を省略した / `fallback_to_comments` = `LABEL_COUNTS` を無視して `comments[]` 集計にした 等) を報告してきた場合は、各警告を Step 6 に 1 行ずつ転記する** (`ESCALATION` / `EXTERNAL_REVIEW` / `LABEL_COUNTS` のいずれでも同様)。特に `ESCALATION` が落ちた回は、本 skill 側の報告が `エスカレーション: 要` でも **Review body に行が無く CI のレビュアー追加が発火していない**ため、転記しないと caller が気づけない (例: `エスカレーション: 要 (理由 2 件) — ただし post-pr-review が ESCALATION を parse できず AI-REVIEW-ESCALATE 行は投稿されていない`)
+- **head SHA の照合 (Step 2 / 3) で停止した場合は、投稿も resolve もしていないことを先頭に明記する** (レビューした head / API の現 head の両 SHA を 1 行で併記し、再実行を促す。Review URL・インライン指摘件数・resolve 件数はこの回は出さない。外部レビュー併用とエスカレーション判定の行は `compose-review` の結果としてこの回も出す)
 
 ## 守ること
 
-- 各 step で使う既存資産 (`compose-review` / `post-pr-review` / `resolve-pr-threads`) は **必ず本 skill 経由で利用** する。本 skill 内で同等の処理を再実装してはならない (スタイル参考ガイド・投稿手順・resolve 判定・本文生成の二重管理を防ぐため)。
-- `compose-review` は **Task / Agent ツールで sub-agent として起動せず、現在のコンテキストで Skill ツール経由で直接呼ぶ** (background 化による投稿前停止を避け、手動 `/code-review` の findings をコンテキスト上で採用できるようにするため。冒頭の理由 1〜3)。
-- `compose-review` から戻っても **そこで応答を終了しない**。`compose-review` の出力は `HANDOFF_PATH` に書き出された中間成果物であり、**戻り後の次アクションは `HANDOFF_PATH` の `Read`**。そこから Step 4 (投稿) → Step 5 (resolve) → Step 6 (報告) を同一応答内で連続実行して初めて本 skill の責務が完了する (現在コンテキスト直接呼びには制御戻り境界が無く、投稿前に停止する事故が起きやすい。詳細は Step 3「戻り値の扱い」冒頭の警告)。
-- レビュー方針 (重要度ラベル等) / プロジェクト指示ファイル読み込み / `/pr-review-style-reference` の参照は `compose-review` の責務。本 skill では再実装しない。
 - GitHub API 操作は Step 1 で解決した `CHANNEL` の経路に統一し、下流 skill (`post-pr-review` / `resolve-pr-threads`) にも同じ値を転送する。gh が 403 になったことを理由に投稿や resolve を黙って skip しない — MCP チャネルが使えるならそちらで実行する (逆も同様)。どちらも使えず `CHANNEL=gh-rest` になった回に見送るのは resolve だけで、見送ったことは Step 6 で必ず報告する。
-- 判定に迷ったら resolve しない / 投稿は 1 つの Review だけ、という既存 skill の安全側ルールはそのまま守る。
