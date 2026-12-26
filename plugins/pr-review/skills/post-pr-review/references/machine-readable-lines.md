@@ -45,7 +45,7 @@ caller から `escalation` (prompt 経由では `ESCALATION`。1 行の JSON。`
 - 目的: レビュー生成側が「この PR は人 (第三者) の確認が要る」と判定したかを CI から判定できるようにする。**CI 側が該当者をレビュアーに追加するためのルーティング信号** であり、**マージをブロックするゲートではない** (`escalate=1` でも `event` は `COMMENT` のまま、レビュアーの追加も行わない。それは caller / CI の責務)。
 - キーと値: `escalate` (`escalation.escalate` が `true` なら `1`、`false` なら `0`) / `reasons` (`escalation.reasons` の **件数**。無い / 空配列なら `0`)。**理由の本文はこの行に載せない** (HTML コメントに自由文を入れると 1 行契約が壊れるため。人間向けの理由は総括本文の `## エスカレーション` セクションが担う)。`escalate=1` かつ `reasons=0` も有効な行。
 - **異常系**: JSON として parse できない / `escalate` を欠く / `escalate` が boolean でない 場合は **行ごと省略し、その旨を caller への報告に 1 行残す** (投稿自体は継続する)。`reasons` が配列でない場合は `reasons=0` として行を出す。
-- CI 側は係留キー `AI-REVIEW-ESCALATE` を前置してパースする (例: `AI-REVIEW-ESCALATE:.*?escalate=([01])`)。**行の有無だけで「判定が行われたか」を判断しない** — `run-pr-review` 経路では `escalate: true` の回だけ `ESCALATION` が転送される (詳細は `run-pr-review` Step 4) ので、行が無い状態は「エスカレーション不要」と「判定なし」の両方を含む。CI が分岐すべきは `escalate=1` の存在のみ。`escalate=0` の行を出したい caller は `escalate: false` を明示的に渡せばよい。
+- CI 側は係留キー `AI-REVIEW-ESCALATE` を前置してパースする (例: `AI-REVIEW-ESCALATE:.*?escalate=([01])`)。**行の有無だけで「判定が行われたか」を判断しない** — `HANDOFF_PATH` 経路 (`run-pr-review`) では、エスカレーション基準を持たない利用側の出力を増やさないため、スクリプトが `escalate: false` の回に行を出さない。行が無い状態は「エスカレーション不要」と「判定なし」の両方を含む。CI が分岐すべきは `escalate=1` の存在のみ。Payload を直接渡す経路では、`escalate: false` を渡せば `escalate=0` の行が出る。
 - **パース範囲を body 冒頭のサマリ行ブロックに限定する (本行固有の注意)**: 本行は常在しないため、行が出ていない回に総括本文中のフォーマット例 (本 plugin のドキュメント自体をレビューする PR など) が唯一のマッチになりうる。CI は本行を **マーカー行から最初の区切り線 `---` までの範囲に限って** 探し、その外側のマッチは無視すること。
 - **1 つの Review body にこの行も 1 行だけ**。caller 由来の総括本文には入れない。
 
@@ -74,14 +74,14 @@ caller から `escalation` (prompt 経由では `ESCALATION`。1 行の JSON。`
   ```
 
 - **合格条件の例**: 「PR の現在の head SHA に対して AI レビューが投稿済み、かつ `must` / `should` が 0 件」→ サマリ行を含む review が head SHA に対して存在し、その `must=0` かつ `should=0`。
-- **head SHA に対するレビューかの判定** は review の `commit_id` を PR の head SHA と比較する (本 skill は `COMMIT_ID` が渡された場合のみ `commit_id` を送るため、機械判定を前提にするなら caller は常に `COMMIT_ID` を渡す。`run-pr-review` は `COMMIT_ID` を常時転送するので、その経路なら常に付く。値の決め方は `run-pr-review` Step 2 参照)。`COMMIT_ID` を渡さないと GitHub 側が投稿時点の最新 commit を採用するため、force-push と競合したときに照合が不確実になる。
+- **head SHA に対するレビューかの判定** は review の `commit_id` を PR の head SHA と比較する (本 skill は `COMMIT_ID` が渡された場合のみ `commit_id` を送るため、機械判定を前提にするなら caller は常に `COMMIT_ID` を渡す。`run-pr-review` 経路なら常に付く。値の決め方は `run-pr-review` Step 3 参照)。`COMMIT_ID` を渡さないと GitHub 側が投稿時点の最新 commit を採用するため、force-push と競合したときに照合が不確実になる。
 - 同一 head SHA に対してサマリ行を含む review が複数ある場合 (再レビュー等) は **最新の review** を採用する。
 - 1 つの review body 内に同形の文字列が複数現れた場合は **最初のマッチを採用する**。本 skill が prepend する 1 行は常に body の冒頭側 (マーカー直後) にあり、caller 由来の総括本文はその後ろに連結されるため、最初のマッチが必ず本 skill の出力になる (本 plugin のドキュメント自体をレビューして総括にフォーマット例を引用した場合など、caller 本文側に同形の文字列が混ざるケースの取り違え防止)。
 - サマリ行を含む review が 1 つも無い状態は「本 skill によるレビューが未投稿」(または本改修より前の版で投稿された review しかない) を意味する。CI は合格扱いにせず未実施 (不合格 / pending) として扱う。
 
 ## 制約 (既知の非厳密性)
 
-- **`MAX_INLINE_COMMENTS` 省略分**: `comments[]` 集計 (上記ルール 2) では、上限超過で `comments[]` から落ちた指摘は数えられない。ただし省略は優先度順 (`[must]` > `[should]` > `[nit]` > `[question]` > `[pre_existing]`) に低い方から行われる契約なので、**`must` が 1 件以上あるのに `must=0` になることはない** (上限 N ≧ 1 なら must が存在すれば最低 1 件は残る)。`should` が存在するのに `should=0` になるのは must だけで上限に達したケースのみで、そのときは `must>0` なので「must=0 かつ should=0」判定は安全側に倒れる。一方で **個々の件数は実際より小さくなりうる**ため、正確な件数が必要な caller は `LABEL_COUNTS` を渡す (`compose-review` → `run-pr-review` 経路は省略分込みの `label_counts` を引き回すため常に正確)。
+- **`MAX_INLINE_COMMENTS` 省略分**: `comments[]` 集計 (上記ルール 2) では、上限超過で `comments[]` から落ちた指摘は数えられない。ただし省略は優先度順 (`[must]` > `[should]` > `[nit]` > `[question]` > `[pre_existing]`) に低い方から行われる契約なので、**`must` が 1 件以上あるのに `must=0` になることはない** (上限 N ≧ 1 なら must が存在すれば最低 1 件は残る)。`should` が存在するのに `should=0` になるのは must だけで上限に達したケースのみで、そのときは `must>0` なので「must=0 かつ should=0」判定は安全側に倒れる。一方で **個々の件数は実際より小さくなりうる**ため、正確な件数が必要な caller は `LABEL_COUNTS` を渡す (`run-pr-review` 経路は `compose-review` の省略分込みの `label_counts` を使うため常に正確)。
 - **caller 独自ラベル**: caller が標準 5 ラベルを廃止し独自ラベル (`[blocker]` 等) を使う場合、`comments[]` 集計では全件が `other` に入り `must=0 should=0` になる。CI が must/should だけを見ていると誤って合格するため、独自ラベル運用の caller は **`LABEL_COUNTS` で標準 5 ラベルへマッピングして渡す** (例: `[blocker]` → `must`)。それができない場合は CI 側の合格条件に `other=0` も加える。
 
 ## body の組み立て
@@ -99,5 +99,7 @@ caller から `escalation` (prompt 経由では `ESCALATION`。1 行の JSON。`
 
 <caller から渡された総括本文 (指摘なし時は「特に指摘なし」相当)>
 ```
+
+`DELEGATION_ID` が渡された回だけ、この末尾に空行と `<!-- delegate-pr-review:request=<uuid> -->` の独立した 1 行が付く (`delegate-pr-review` が依頼と Review を対応付けるためのマーカーで、CI 向けの契約ではない)。
 
 マーカー行の後の空行は、blockquote の lazy continuation で機械可読行が取り込まれるのを防ぐためのもの。

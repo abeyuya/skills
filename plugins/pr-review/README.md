@@ -5,7 +5,7 @@ PR レビューを **1 つの Review として投稿** し、過去スレッド�
 ## 提供 skill / command
 
 - `skills/run-pr-review`: PR レビュー一式 (PR 取得 → `compose-review` でレビュー本文生成 → 投稿 → 過去スレッド resolve) を 1 コマンドで実行する thin orchestrator skill。caller はこれを呼ぶだけで済む。
-- `skills/compose-review`: PR 差分 or ローカルブランチ差分に対してレビュー本文 (`body` / `event` / `comments[]`) を生成する skill。`/pr-review-style-reference` とプロジェクト指示ファイルを読み込んでレビュー方針を決め、`post-pr-review` のスキーマに揃った JSON を **`HANDOFF_PATH` (caller が渡す書き出し先パス。省略時は `/tmp/compose-review-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json`。ランダムサフィックスは同一秒の再呼び出しでの衝突回避用) にファイル書き出し**し、最終メッセージでは **「そのファイルを `Read` して続行せよ」という継続指示** を返す (caller はそのファイルを `Read` して JSON を使う)。自己完結 JSON を最終メッセージに出さないのは、それが「タスク完了」シグナルに見え、caller (orchestrator) が投稿 step を実行する前にターンを終了する停止バグを誘発するため。書き出す JSON には `body` / `event` / `comments[]` に加え、機械可読サマリ行の正典値になる `label_counts` (ラベル別件数。`MAX_INLINE_COMMENTS` で省略した指摘も含む) を含める。指摘は自前レビューを必ず行い、加えて外部レビュースキル (優先順: `code-review` (Claude Code 組み込み) → `scan-diff-findings` (本 plugin 同梱) → ホスト標準レビュースキル例 Codex `/review` → 無し) を 1 つ併用して指摘をマージする (通常は常に併用。1 つも使えなかったときだけ自前単独で、その場合は理由を総括 `body` に 1 文開示する)。`run-pr-review` / `run-local-review` のいずれからも現在コンテキストで直接 (Skill ツール経由) 呼ばれる。
+- `skills/compose-review`: PR 差分 or ローカルブランチ差分に対してレビュー本文 (`body` / `event` / `comments[]`) を生成する skill。`/pr-review-style-reference` とプロジェクト指示ファイルを読み込んでレビュー方針を決め、結果の JSON を `HANDOFF_PATH` のファイルで caller に渡す (契約の正典は [`skills/compose-review/SKILL.md`](skills/compose-review/SKILL.md)「caller 向け呼び出し契約」と Step 6)。指摘は自前レビューを必ず行い、加えて外部レビュースキル (優先順: `code-review` (Claude Code 組み込み) → `scan-diff-findings` (本 plugin 同梱) → ホスト標準レビュースキル例 Codex `/review` → 無し) を 1 つ併用して指摘をマージする (通常は常に併用。1 つも使えなかったときだけ自前単独で、その場合は理由を総括 `body` に 1 文開示する)。`run-pr-review` / `run-local-review` のいずれからも現在コンテキストで直接 (Skill ツール経由) 呼ばれる。
 - `skills/scan-diff-findings`: 差分 (ref range / ブランチ / staged / worktree) を対象に **観点別 finder の fan-out → 各 finding の adversarial verify → マージ** を行い、`path` / `line` / 要約 / 重大度 (`high` / `medium` / `low`) に正規化した findings JSON を `FINDINGS_PATH` にファイル書き出しする read-only レビュースキル。`compose-review` Step 5-2 が併用する外部レビュースキルの 1 つで、Claude Code 組み込みの `code-review` が `disable-model-invocation` によりモデルから呼べない環境でも外部レビュー併用を成立させるために用意している (後述「外部レビュースキルの併用」)。Agent ツールが使えない環境では観点リストを現在コンテキストで逐次自己適用するフォールバックを持つ。ファイル編集 / GitHub 投稿 / working tree を変える git 操作は行わない。
 - `skills/post-pr-review`: レビュー本文 + インラインコメント群を 1 つの GitHub Review として投稿する。投稿経路は 3 チャネル対応 (`CHANNEL=gh` / `gh-rest`: `gh api .../reviews` の 1 コール / `CHANNEL=mcp`: GitHub MCP ツールで pending review を組み立てて submit。詳細は後述「GitHub アクセスチャネル」)。Review body には AI 自動投稿マーカーと **機械可読サマリ行** (`<!-- AI-REVIEW-RESULT: must=0 should=1 ... -->`) を自動で付与する (後述「機械可読サマリ行 (CI からの機械判定)」)。マーカー / 機械可読行の付与と件数集計は `scripts/build-review-payload.sh` (bash + jq) が機械的に行い、モデルは手で数えない (回帰テスト: `bash plugins/pr-review/skills/post-pr-review/scripts/test-build-review-payload.sh`)。
 - `skills/resolve-pr-threads`: 過去のレビュースレッドのうち修正済みのものだけを `resolveReviewThread` で resolve する。`THREAD_RESOLVE_SCOPE` (`all` / `own` / `none`) で範囲を制御。gh の REST だけが使える環境 (`CHANNEL=gh-rest`) では resolve を見送り、見送ったことを報告する。
@@ -36,7 +36,7 @@ PR レビューを **1 つの Review として投稿** し、過去スレッド�
 - `verify_degraded == true` → 外部スキルの verify が全件成立しなかった、または走らなかった (指摘は未検証)。
 - 上記の縮退は総括 `body` の開示対象。**`mode == "agent"` (かつ verify 正常) と `mode == "external"` (かつ `verify_degraded != true`) は開示不要** — `"external"` は `code-review` / Codex `/review` 等が `fanout` 相当の内訳を返さないだけで縮退ではないため。`code-review` (手動併用を含む) の `mode` / `verify_degraded` は、呼ぶ前の条件ではなく、実際に fan-out / verify したかで決まる (規則は [`skills/compose-review/SKILL.md`](skills/compose-review/SKILL.md) Step 5-2「`code-review` の結果の分類」)。
 
-PR 経路では `run-pr-review` が `external_review` を `post-pr-review` に転送し、Review body に `<!-- AI-REVIEW-EXTERNAL: skill=… mode=… verify_degraded=… finders=n/m findings=n omitted=n -->` の 1 行として埋め込まれる。これにより GitHub 上にも機械可読な痕跡が残り、CI は総括本文の prose を読まずに「外部レビューが併用されたか / 縮退したか」を判定できる (詳細は `post-pr-review` の [`references/machine-readable-lines.md`](skills/post-pr-review/references/machine-readable-lines.md) の「外部レビュー行 (`AI-REVIEW-EXTERNAL`)」節)。
+PR 経路では、この値が Review body に `<!-- AI-REVIEW-EXTERNAL: skill=… mode=… verify_degraded=… finders=n/m findings=n omitted=n -->` の 1 行として埋め込まれる。これにより GitHub 上にも機械可読な痕跡が残り、CI は総括本文の prose を読まずに「外部レビューが併用されたか / 縮退したか」を判定できる (詳細は `post-pr-review` の [`references/machine-readable-lines.md`](skills/post-pr-review/references/machine-readable-lines.md) の「外部レビュー行 (`AI-REVIEW-EXTERNAL`)」節)。
 
 外部レビュースキルは **read-only** で呼ぶ (投稿 / 自動修正フラグは付けない。`code-review` なら `--comment` / `--fix` を付けない)。`REVIEW.md` 等のプロジェクト方針は `code-review` / ホスト標準スキルには渡さない (scope 引数専用で free-text 非対応) が、`scan-diff-findings` は `EXTRA_FOCUS` で観点を free text で受け取れる。いずれの経路でも最終的なラベル付け・正規化は `compose-review` 側の責務。
 
@@ -53,10 +53,7 @@ run-pr-review / run-local-review    (caller のコンテキスト)
 
 - メイン会話から呼べば 1 階層しか使わない。caller 自身が sub-agent の中から呼んでもよい。
 - ネスト上限に達した階層で呼ばれた場合、Agent が使えないため `scan-diff-findings` は現在コンテキストでの逐次自己適用に縮退し、`external_review.mode=inline` として開示される。
-- orchestrator が `compose-review` を sub-agent ではなく直接呼ぶのは fan-out のためではない。理由は次の 3 つ:
-  1. background 化されると結果を同期的に受け取れず、投稿前 / 出力前に停止しうる。
-  2. 手動 `/code-review` の findings を同じコンテキストで採用する運用 (後述「`code-review` を自動で併用できない場合」) が成立しなくなる。
-  3. Agent を持たない caller / ホストでも同じ手順で動く。
+- orchestrator は `compose-review` を sub-agent にせず直接呼ぶ (理由は [`skills/compose-review/SKILL.md`](skills/compose-review/SKILL.md)「caller 向け呼び出し契約」)。
 
 ### `code-review` を自動で併用できない場合
 
@@ -117,7 +114,7 @@ Payload (caller が渡す JSON 相当) の概要:
 - `commit_id` (string, 任意): head commit の SHA。force-push / rebase での行ズレ防止に推奨。CI が「head SHA に対するレビューか」を review の `commit_id` で判定する運用では常に渡す。
 - `label_counts` (object, 任意): ラベル別指摘件数 (`{"must":1,"should":2,...}`)。機械可読サマリ行の件数の正典値になる。省略時は `comments[]` の先頭ラベルから skill 側が集計する。
 
-詳細なスキーマ・呼び出し経路 (Skill ツール経由 / prompt 経由) は [`skills/post-pr-review/SKILL.md`](skills/post-pr-review/SKILL.md#public-payload-interface) を参照。インライン指摘本文の規約 (`[must]` / `[should]` 等の重要度ラベル) は本 skill では規定せず caller のレビュー方針に従う想定で、当 plugin 既定の体裁は `/pr-review-style-reference` を参考にできる。
+詳細なスキーマ・呼び出し経路 (Skill ツール経由 / prompt 経由) は [`skills/post-pr-review/SKILL.md`](skills/post-pr-review/SKILL.md#入力) を参照。インライン指摘本文の規約 (`[must]` / `[should]` 等の重要度ラベル) は本 skill では規定せず caller のレビュー方針に従う想定で、当 plugin 既定の体裁は `/pr-review-style-reference` を参考にできる。
 
 ## 機械可読サマリ行 (CI からの機械判定)
 
@@ -129,9 +126,9 @@ Payload (caller が渡す JSON 相当) の概要:
 
 - **HTML コメント**なので人間向け表示は汚さないが、REST API (`GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews`) が返す review の `body` には残るので正規表現でパースできる (例: `AI-REVIEW-RESULT:.*?must=(\d+)\s+should=(\d+)`。**係留キー `AI-REVIEW-RESULT` を必ず前置する** — 省くと body 中のプレーンな `must=0 should=0` にもマッチし、サマリ行が無い review を「レビュー済み」と誤判定する)。
 - 挿入位置は AI 自動投稿マーカーの直後 (区切り線 `---` の前) に固定。キーは 6 つを固定順で常に全出力し、値は 0 以上の整数。
-- 件数の正典は caller から渡される `label_counts`。`run-pr-review` 経路では `compose-review` が **`MAX_INLINE_COMMENTS` で省略した指摘も含めた** 件数を算出して引き回すため常に正確。`label_counts` が無い場合は `post-pr-review` が `comments[]` の先頭ラベルから集計する (省略分は数えられないため個々の件数は実際より小さくなりうる。安全側に倒れるのは **「`must=0` かつ `should=0`」という複合条件**のみで、`should` 単独では倒れない — 例えば `MAX_INLINE_COMMENTS=1` で `[must]` 1 件 + `[should]` 2 件なら結果は `must=1 should=0` になるため、`should` 単独の条件を組むと実在する should 指摘を「なし」と扱ってしまう)。
+- 件数の正典は caller から渡される `label_counts`。`run-pr-review` 経路では `compose-review` が **`MAX_INLINE_COMMENTS` で省略した指摘も含めた** 件数を算出するため常に正確。`label_counts` が無い場合は `post-pr-review` が `comments[]` の先頭ラベルから集計する (省略分は数えられないため個々の件数は実際より小さくなりうる。安全側に倒れるのは **「`must=0` かつ `should=0`」という複合条件**のみで、`should` 単独では倒れない — 例えば `MAX_INLINE_COMMENTS=1` で `[must]` 1 件 + `[should]` 2 件なら結果は `must=1 should=0` になるため、`should` 単独の条件を組むと実在する should 指摘を「なし」と扱ってしまう)。
 - 標準 5 ラベル以外 / ラベル無しの指摘は `other` に合算する。ラベル体系を独自定義している caller は、`label_counts` で標準ラベルへマッピングして渡す (でなければ CI 側の合格条件に `other=0` も加える)。
-- CI が「PR の現在の head SHA に対するレビューか」を判定する場合は review の `commit_id` を head SHA と比較する。`post-pr-review` は `COMMIT_ID` が渡されたときだけ `commit_id` を送るため (未指定時は GitHub が投稿時点の最新 commit を採用)、`run-pr-review` は取得済みの `headRefOid` を常時転送する。
+- CI が「PR の現在の head SHA に対するレビューか」を判定する場合は review の `commit_id` を head SHA と比較する。`post-pr-review` は `COMMIT_ID` が渡されたときだけ `commit_id` を送るため (未指定時は GitHub が投稿時点の最新 commit を採用)、`run-pr-review` 経路では常に付く。
 - caller が `EXTERNAL_REVIEW` を渡した場合、サマリ行の直後に **外部レビュー行** も 1 行埋め込まれる。こちらは「レビュー体制が健全だったか (外部レビューを併用できたか / 縮退したか)」を機械判定するための行で、`run-pr-review` 経路では常に付く。
 
   ```
@@ -148,7 +145,7 @@ Payload (caller が渡す JSON 相当) の概要:
 
   `escalate` は `1` / `0`、`reasons` は理由の **件数** (人間向けの理由本文はレビュー本文の `## エスカレーション` セクションに出る)。用途は **CI が該当者をレビュアーに追加するためのルーティング**で、マージをブロックするゲートではない (`event` は常に `COMMENT`)。required status check にするかは利用側の判断。
 
-  **判定基準は当 plugin 側に持たない** — `compose-review` はプロジェクト指示ファイル (root は `REVIEW.md` / `AGENTS.md` / `.claude/CLAUDE.md` / `CLAUDE.md` の優先順で最初の 1 つ、加えて変更パスの祖先の `REVIEW.md`) に **見出しタイトルが `エスカレーション基準` を含むセクション** があるときだけ判定し、そのセクション配下の記述だけを基準として扱う (各階層の基準は積み増され、それぞれの配下の変更に照らされる) (opt-in の閾値を自由文の解釈に委ねると、`CLAUDE.md` によくある「破壊的変更は相談して」の一文でこの機能を使う気のないリポジトリまで判定が走ってしまうため)。**opt-out = 見出しを置かない**。見出しが無い利用側では判定を行わず `escalate: false` になり、`run-pr-review` は **`escalate: true` の回だけ `ESCALATION` を転送する**ため **この行自体が出ない** (= 従来と同じ出力)。したがって CI が見るべきは `escalate=1` の存在だけで、行が無い状態は「エスカレーション不要」と「基準が無く判定なし」の両方を含む。**本行は常在しないため、パースは body 冒頭のマーカー行から最初の `---` までの範囲に限る** (総括本文中のフォーマット例を拾わないため)。利用側は (1) プロジェクト指示ファイルへの `## エスカレーション基準` セクションの記述、(2) この行をパースしてレビュアーを追加する workflow を自前で用意する (誰をアサインするかはプロジェクト固有なので plugin 側では行わない)。
+  **判定基準は当 plugin 側に持たない** — `compose-review` はプロジェクト指示ファイル (root は `REVIEW.md` / `AGENTS.md` / `.claude/CLAUDE.md` / `CLAUDE.md` の優先順で最初の 1 つ、加えて変更パスの祖先の `REVIEW.md`) に **見出しタイトルが `エスカレーション基準` を含むセクション** があるときだけ判定し、そのセクション配下の記述だけを基準として扱う (各階層の基準は積み増され、それぞれの配下の変更に照らされる) (opt-in の閾値を自由文の解釈に委ねると、`CLAUDE.md` によくある「破壊的変更は相談して」の一文でこの機能を使う気のないリポジトリまで判定が走ってしまうため)。**opt-out = 見出しを置かない**。見出しが無い利用側では判定を行わず `escalate: false` になり、`run-pr-review` 経路では **この行自体が出ない** (= 従来と同じ出力)。したがって CI が見るべきは `escalate=1` の存在だけで、行が無い状態は「エスカレーション不要」と「基準が無く判定なし」の両方を含む。**本行は常在しないため、パースは body 冒頭のマーカー行から最初の `---` までの範囲に限る** (総括本文中のフォーマット例を拾わないため)。利用側は (1) プロジェクト指示ファイルへの `## エスカレーション基準` セクションの記述、(2) この行をパースしてレビュアーを追加する workflow を自前で用意する (誰をアサインするかはプロジェクト固有なので plugin 側では行わない)。
 
 ## 重要度ラベル
 
