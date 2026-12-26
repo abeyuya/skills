@@ -20,7 +20,8 @@
 #                         [{path, changed_files_under}]。changed_files_under は Step 3 の間引きの優先度用。
 #                         PR モードは BASE_SHA の tree、ローカルモードは作業ツリーにあるもの
 #   excluded_review_md  : 改行を含む / JSON で正確に表せないため読まずに除外した REVIEW.md の件数 (body で開示)
-#   instruction_files_touched : 変更ファイルに指示ファイル (root の 4 候補か、node_modules/ vendor/ 以外の REVIEW.md) があるか (body で開示)
+#   instruction_files_touched : 変更ファイルに指示ファイル (root の 4 候補か、node_modules/ vendor/ 以外の REVIEW.md) があるか (body で開示)。
+#                         名前だけで判定し、シンボリックリンクの先だけの変更は拾わない
 #
 # exit: 0 = 正常 / 3 = fatal (JSON は書き出し済み。.fatal に理由) / 2 = 引数エラー (JSON なし) / 1 = 内部エラー (JSON なし)
 #
@@ -127,12 +128,18 @@ fi
 # 親ディレクトリは ${d%/*} で求める ($(dirname) は末尾の改行を削るので、改行で終わるディレクトリ名が化ける)。
 
 CAND="$WORK_DIR/candidates.z"
+TOUCHED="$WORK_DIR/touched"   # ループはパイプの中で変数を持ち出せないので、ファイルの有無で返す
 while IFS= read -r -d '' p; do
+  # read-instruction-files.sh の root 候補と揃える (REVIEW.md は下の祖先候補で拾う)
+  case $p in AGENTS.md|.claude/CLAUDE.md|CLAUDE.md) : >"$TOUCHED" ;; esac
   d=$p
   while :; do
     case $d in */*) d=${d%/*} ;; *) d=. ;; esac
     if [ "$d" = . ]; then c=REVIEW.md; else c=$d/REVIEW.md; fi
-    case /$c in */node_modules/*|*/vendor/*) ;; *) printf '%s\0' "$c" ;; esac
+    case /$c in
+      */node_modules/*|*/vendor/*) ;;
+      *) printf '%s\0' "$c"; [ "$c" != "$p" ] || : >"$TOUCHED" ;;
+    esac
     [ "$d" = . ] && break
   done
 done <"$NAMES" | LC_ALL=C sort -zu >"$CAND"
@@ -165,7 +172,9 @@ for zf in "$NAMES" "$RANGE" "$EXIST"; do
   jq -Rs "$zlist" <"$zf" >"$zf.json" || write_fatal "一覧の JSON 化 (jq) が失敗: ${zf##*/}"
 done
 
+touched=false; [ ! -e "$TOUCHED" ] || touched=true
 jq -n \
+  --argjson touched "$touched" \
   --slurpfile names "$NAMES.json" \
   --slurpfile rng "$RANGE.json" \
   --slurpfile exist "$EXIST.json" \
@@ -185,9 +194,7 @@ jq -n \
         | sort_by(.path | [scan("/")] | length)
       ),
       excluded_review_md: (($e | length) - ($ok | length)),
-      instruction_files_touched: any($n[];
-        . == "AGENTS.md" or . == ".claude/CLAUDE.md" or . == "CLAUDE.md"
-        or (test("(^|/)REVIEW\\.md$") and (test("(^|/)(node_modules|vendor)/") | not)))
+      instruction_files_touched: $touched
     }
   ' >"$OUTPUT_PATH"
 
