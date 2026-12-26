@@ -27,7 +27,7 @@
 #
 # HANDOFF_PATH で受け取ったときだけ加わる規則 (compose-review は `commit_id` / `label_counts` / `external_review` /
 # `escalation` を必ず返す契約なので、欠落を「渡されなかった」と区別する):
-#   - `error` を持つ / `mode` が "pr" でない / COMMIT_ID が JSON の `commit_id` と違う → exit 2 (投稿させない)
+#   - `error` が null 以外 / `mode` が "pr" でない / COMMIT_ID が JSON の `commit_id` と違う → exit 2 (投稿させない)
 #   - 上の 4 キーのどれかが無い → warnings に missing を積んで続行する
 #     (`commit_id` は COMMIT_ID で補う)
 #   - `escalation.escalate` が false → AI-REVIEW-ESCALATE 行を出さない (基準を持たない利用側の出力を増やさないため)
@@ -118,7 +118,7 @@ case $1 in
     fi
     require_json_object "$handoff"
     handoff_error="$(jq -r --arg commit_id "$commit_id" '
-      if has("error") then "compose-review が error を返した: \(.error)"
+      if .error != null then "compose-review が error を返した: \(.error)"
       elif .mode != "pr" then "mode が \"pr\" でない: \(.mode | tojson)"
       elif $commit_id != "" and .commit_id != null and .commit_id != "" and .commit_id != $commit_id
         then "レビューした head (\(.commit_id)) が COMMIT_ID (\($commit_id)) と違う"

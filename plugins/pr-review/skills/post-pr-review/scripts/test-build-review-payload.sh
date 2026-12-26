@@ -233,6 +233,10 @@ run_handoff "HANDOFF escalate=true + DELEGATION_ID" '.escalation = {escalate: tr
 eq "機械可読行" "$LINES" "$(printf '%s\n%s\n%s' "$RESULT_LINE" "$EXTERNAL_LINE" '<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->')"
 eq "マーカーは末尾の独立した 1 行" '.body | split("\n") | "\(.[-2])|\(.[-1])"' "|<!-- delegate-pr-review:request=$UUID -->"
 
+run_handoff "HANDOFF error が null なら正常" '.error = null' COMMIT_ID="$SHA"
+eq "commit_id" '.commit_id' "$SHA"
+eq "warnings なし" '.warnings | length' "0" report
+
 run_handoff "HANDOFF 必須キーの欠落は missing で続行" 'del(.commit_id, .label_counts, .external_review, .escalation)' COMMIT_ID="$SHA"
 eq "warnings" '.warnings | map("\(.input) \(.action)") | join(",")' "COMMIT_ID missing,LABEL_COUNTS missing,EXTERNAL_REVIEW missing,ESCALATION missing" report
 eq "commit_id を補う" '.commit_id' "$SHA"

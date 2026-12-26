@@ -161,7 +161,7 @@ finder が出した findings を **そのまま採用しない**。1 finding に
 
 ### Step 4. マージと正規化
 
-- **path の正規化**: すべての `path` を Step 1 のリポジトリルート相対に揃える (絶対パスは root prefix を除去、`./` 始まりは除去)。差分見出しから写した `"b/..."` 形式の quote も外す。
+- **path の正規化**: すべての `path` を Step 1 のリポジトリルート相対に揃える (絶対パスは root prefix を除去、`./` 始まりは除去)。差分見出しから写した `"b/..."` / `"a/..."` 形式は、引用符と `a/` / `b/` を外し、C 形式のエスケープ (`\"` / `\\` / `\t` / `\n` / 8 進の `\ooo`) を戻す。
 - **範囲外除外**: 差分に含まれないファイルや、差分に含まれない行 (未変更行) に係留した findings は除外する。変更ファイル一覧との機械的な突き合わせは caller が行う (`compose-review` 5-3)。
 - **重複排除**: 同一 `path` かつ行が重なり同主旨の findings は 1 件に集約し、`severity` は高い方 (`high` > `medium` > `low`)、`confidence` は低い方 (`unverified` を残す) を採る。`category` が異なっても論点が同じなら集約し、位置が同じでも論点が別なら両方残す。
 - **並び順**: `severity` 降順 → 同 severity 内は `confidence` (`confirmed` を `unverified` より先) → `path` / `line` 昇順。`compose-review` が上位から扱えるようにする。`confidence` を tie-break に挟むのは、12 件超で一部しか verify できなかった回に `MAX_FINDINGS` の絞り込みが **verify を通った指摘を落として未検証の指摘を残す** のを防ぐため。
