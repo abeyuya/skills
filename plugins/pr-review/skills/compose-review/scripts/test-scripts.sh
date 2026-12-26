@@ -52,6 +52,7 @@ git init -q -b main
 git config user.email test@example.com
 git config user.name test
 git config commit.gpgsign false
+git config core.excludesFile /dev/null   # 実行者のグローバル ignore で fixture の git add が失敗しないようにする
 
 mkdir -p 'apps/web/src' 'apps/api' 'old' "日本語 dir" 'a#b?c' '`tick`' "nl${NL}dir" 'node_modules/pkg' 'docs'
 
@@ -251,7 +252,7 @@ cd "$R"
 
 # シンボリックリンクの指示ファイルは、git 経路でもリンク先の中身を読む (作業ツリー / contents API と揃える)
 cd "$T"; mkdir r3; cd r3; git init -q
-git config user.email test@example.com; git config user.name test; git config commit.gpgsign false
+git config user.email test@example.com; git config user.name test; git config commit.gpgsign false; git config core.excludesFile /dev/null
 printf '# claude\n\n## エスカレーション基準\n- 共有の基準\n' > CLAUDE.md
 ln -s CLAUDE.md AGENTS.md
 mkdir -p shared sub esc loop dir/REVIEW.md
