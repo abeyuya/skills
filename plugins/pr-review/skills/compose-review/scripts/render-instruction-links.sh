@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # compose-review skill / 5-5「参照した指示ファイル」の描画 (deterministic)。
 #
-# 指示ファイルのパスはレビュー対象の作成者が付けられる値なので、公開される Review body に載せる前に
+# パスに含まれる文字で、公開される Review body のリンク・表示が崩れたりメンション通知が飛んだりしないよう、載せる前に
 #   - URL 部分: 英数字・`-`・`.`・`_`・`~`・区切りの `/` 以外のバイトを UTF-8 でパーセントエンコード
 #   - リンクテキスト: コードスパン (パス中の最長のバッククォート列より 1 つ長い列で囲む。先頭か末尾が
 #     バッククォートのとき、または先頭と末尾の両方がスペースのときは、内側の前後にスペースを 1 つずつ入れる)
@@ -13,7 +13,7 @@
 # 入力: 第 1 引数に JSON ファイル (`-` または省略で stdin)。
 #   {
 #     "mode": "pr" | "local",
-#     "owner": "...", "repo": "...", "head_sha": "<40 桁>",   // mode=pr のとき必須
+#     "owner": "...", "repo": "...", "ref_sha": "<40 桁>",   // mode=pr のとき必須。ref_sha は指示ファイルを読んだ commit (base 側)
 #     "adopted":  ["REVIEW.md", "apps/web/REVIEW.md", ...],   // 方針として読み込んだファイル (root 相対)
 #     "rejected": ["apps/x/REVIEW.md", ...],                  // Step 3 の間引きで不採用にした祖先 (任意)
 #     "scopes":   ["apps/web/", ...]                          // `自前レビュー` 行の適用範囲 (任意)
@@ -71,7 +71,7 @@ err=$(jq -r '
   if (.mode != "pr" and .mode != "local") then "mode は pr / local"
   elif .mode == "pr" and ((.owner // "") | test("^[A-Za-z0-9._-]+$") | not) then "owner が不正"
   elif .mode == "pr" and ((.repo // "") | test("^[A-Za-z0-9._-]+$") | not) then "repo が不正"
-  elif .mode == "pr" and ((.head_sha // "") | test("^[0-9a-f]{40}$") | not) then "head_sha が 40 桁の SHA ではない"
+  elif .mode == "pr" and ((.ref_sha // "") | test("^[0-9a-f]{40}$") | not) then "ref_sha が 40 桁の SHA ではない"
   elif ((.adopted // []) | type) != "array" or ((.rejected // []) | type) != "array" or ((.scopes // []) | type) != "array" then "adopted / rejected / scopes は配列"
   elif ([(.adopted // [])[], (.rejected // [])[], (.scopes // [])[]] | all(type == "string") | not) then "パスは文字列"
   else "" end' "$WORK_DIR/input.json" 2>&1) || die_usage "入力 JSON を解釈できない: $err"
@@ -95,7 +95,7 @@ jq '
     else codespan end;
 
   . as $in
-  | (if $in.mode == "pr" then "https://github.com/\($in.owner)/\($in.repo)/blob/\($in.head_sha)/" else null end) as $base
+  | (if $in.mode == "pr" then "https://github.com/\($in.owner)/\($in.repo)/blob/\($in.ref_sha)/" else null end) as $base
   | def render: . as $p | entry(if $base == null or ($p | unsafe) or ($p | length > 200) then null else $base + ($p | enc) end);
     (($in.adopted // []) | order) as $a
   | (($in.rejected // []) | order | map(select(. as $x | $a | index([$x]) | not))) as $r

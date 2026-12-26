@@ -22,9 +22,7 @@ PR 作成前のローカルブランチに対して AI レビューを行うた�
 
 ### Step 1. `compose-review` でレビュー本文を生成する
 
-Skill ツール (`skill: "compose-review"`) を **現在のコンテキストで直接** 呼び出す。Task / Agent ツールで sub-agent を spawn しない (理由は `compose-review`「caller 向け呼び出し契約」)。レビュー方針の読み込み・差分取得・外部レビュースキル併用・本文生成は `compose-review` に委譲し、本 skill で再実装しない。
-
-`compose-review` Step 5-2 が `code-review` を自動で使う条件と、使えないときに `/code-review` を先に手動実行して併用する手順は、`compose-review` 5-2「`code-review` の呼び出し可能性判定」を参照。
+Skill ツール (`skill: "compose-review"`) を **現在のコンテキストで直接** 呼び出す。Task / Agent ツールで sub-agent を spawn しない (理由は `compose-review`「caller 向け呼び出し契約」)。レビュー方針の読み込み・差分取得・外部レビューの併用・本文生成は `compose-review` に委譲し、本 skill で再実装しない。
 
 #### 渡す引数
 
@@ -39,7 +37,7 @@ HANDOFF_PATH=<組み立てたパス文字列>
 
 #### 戻った後
 
-`compose-review` の完了は本 skill の途中経過。**応答を終えずに** `HANDOFF_PATH` を `Read` し、同じ応答の中で Step 2 → Step 3 まで続ける。外部レビュースキルが起動した sub-agent の一部がホストに background 化されても、`Monitor` / 完了通知 / sleep ループで待たず、同期的に得られた結果だけで続ける (取りこぼしは `compose-review` 5-1 の自前レビューが補う)。
+`compose-review` の完了は本 skill の途中経過。**応答を終えずに** `HANDOFF_PATH` を `Read` し、同じ応答の中で Step 2 → Step 3 まで続ける。`scan-diff-findings` が起動した sub-agent の一部がホストに background 化されても、`Monitor` / 完了通知 / sleep ループで待たず、同期的に得られた結果だけで続ける (取りこぼしは `compose-review` 5-1 の自前レビューが補う)。
 
 - **正常** (`mode` が `"local"` で `base_branch` / `diff_mode` / `body` / `comments` がある) → `base_branch` / `diff_mode` / `commit_count` / `body` / `comments` / `external_review` を Step 2 に渡す。`label_counts` / `escalation` は使わない (理由は `body` に含まれる)。
 - **それ以外** (`error` がある / ファイルが無い / JSON として読めない / 上の条件を満たさない) → 擬似結果 (`comments=[]` / `base_branch="<unknown>"` / `diff_mode="none"` / `commit_count=0` / `body="compose-review エラー: <error の内容 / ハンドオフ JSON 取得・parse 失敗>"`) を組み立てて Step 2 を **必ず実行** し、Step 3 で同旨を報告する (markdown ファイルは必ず生成するという不変条件のため)。

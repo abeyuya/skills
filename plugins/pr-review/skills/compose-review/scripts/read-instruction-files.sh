@@ -1,32 +1,29 @@
 #!/usr/bin/env bash
 # compose-review skill / プロジェクト指示ファイルの全文取得とエスカレーション基準の見出し検出 (deterministic)。
 #
-# SKILL.md Step 3「取得方法」「全文を取得する (打ち切り禁止)」と、5-4 の base / head 突き合わせで使う。
+# SKILL.md Step 3「取得方法」「全文を取得する (打ち切り禁止)」で使う。
 # 指示ファイルを 1 つの取得元から全文取得して一時ファイルに保存し、同じファイルに対して
 #   - 行数 (grep -c '' と同じ数え方。末尾改行なしの最終行も 1 行と数える)
 #   - `エスカレーション基準` を含む ATX 見出し (フェンスドコードブロックの内側は除外) とその配下のセクション本文
 # を求めて JSON に書き出す。取得元と探索元が必ず一致するので、打ち切り・取得元の食い違いが起きない。
 #
 # 入力 (環境変数、または同名の KEY=VALUE 引数。引数が優先):
-#   SOURCE : git | gh | local (必須)
+#   SOURCE : git | local (必須)
 #            git   = `git cat-file blob <REF>:<path>` (PR モード。cwd の作業ツリーは読まない)
-#            gh    = `gh api -H 'Accept: application/vnd.github.raw' repos/<OWNER>/<REPO>/contents/<path>?ref=<REF>`
 #            local = リポジトリ root 相対で作業ツリーのファイルを読む (ローカルモード)
-#   REF    : SOURCE=git / gh のとき必須。40 桁の commit SHA (head 側なら HEAD_SHA、5-4 の base 側なら BASE_SHA)
-#   OWNER / REPO : SOURCE=gh のとき必須
+#   REF    : SOURCE=git のとき必須。40 桁の commit SHA (PR モードは BASE_SHA)
 #   OUTPUT_PATH  : 結果 JSON の書き出し先。省略時は一意の temp ディレクトリ配下の result.json
 #
 # 引数 (対象パスの指定。複数併用可。同じパスは 1 回だけ取得する):
 #   --root                 root の 4 候補 (REVIEW.md → AGENTS.md → .claude/CLAUDE.md → CLAUDE.md) を優先順に試し、
 #                          最初に見つかった 1 つだけを取得する (以降の候補は試さない)
-#   --ancestors <json>     changed-files.sh の出力の .ancestor_review_md[].path (head 側で存在する祖先)
-#   --candidates <json>    changed-files.sh の出力の .ancestor_candidates[] (5-4 の base 側走査用。存在確認前の候補)
+#   --ancestors <json>     changed-files.sh の出力の .ancestor_review_md[].path (存在する祖先の REVIEW.md)
 #   -- <path>...           任意のパス (root 相対)
 #
 # 出力: OUTPUT_PATH に JSON を書き、stdout にそのパスを 1 行出す。キー:
 #   source / ref
 #   fatal         : null または理由。null 以外なら files を使わない (候補不在と読まない)。
-#                   git の commit object が無い / gh が 404 以外で失敗した、のいずれか
+#                   git の commit object が無い、作業ツリーが無い、のいずれか
 #   root_selected : --root で最初に見つかった候補のパス (見つからなければ null。--root なしなら null)
 #   files[]       : {path, roles[], status: "present"|"absent", content_path, line_count,
 #                    escalation_sections: [{line, end_line, level, title, text}]}
@@ -38,7 +35,7 @@
 # bash 互換要件: **bash 3.2 (macOS 標準の /bin/bash) で動くこと** (distill-pr-reviews/scripts/collect-signals.sh と同じ)。
 #   NG: mapfile / readarray, declare -A, ${var^^} / ${var,,}, wait -n, coproc。
 #   set -u 下の空配列展開は `${arr[@]+"${arr[@]}"}` の形で書く。awk は POSIX の範囲 (BWK awk で動く書き方) に留める。
-# 依存: jq / awk / git (SOURCE=gh は gh)。
+# 依存: jq / awk / git。
 # read-only: 作業ツリー・ローカル ref を変えない。
 
 set -euo pipefail
@@ -61,8 +58,6 @@ die_usage() { EXIT_KIND=usage; echo "[read-instruction-files] usage error: $*" >
 
 SOURCE="${SOURCE:-}"
 REF="${REF:-}"
-OWNER="${OWNER:-}"
-REPO="${REPO:-}"
 OUTPUT_PATH="${OUTPUT_PATH:-}"
 
 command -v jq >/dev/null 2>&1 || die_usage "jq が見つからない"
@@ -106,12 +101,9 @@ while [ $# -gt 0 ]; do
     --root) USE_ROOT=true; shift ;;
     # SOURCE=local は後で repo root に cd するので、JSON のパスは呼び出し時の cwd 基準の絶対パスにしておく
     --ancestors) [ $# -ge 2 ] || die_usage "--ancestors に JSON が無い"; ANC_JSON=$2; case $ANC_JSON in /*) ;; *) ANC_JSON="$PWD/$ANC_JSON" ;; esac; shift 2 ;;
-    --candidates) [ $# -ge 2 ] || die_usage "--candidates に JSON が無い"; CAND_JSON=$2; case $CAND_JSON in /*) ;; *) CAND_JSON="$PWD/$CAND_JSON" ;; esac; shift 2 ;;
     # 環境変数と同じ値は KEY=VALUE の引数でも渡せる (引数が優先。コマンドを `bash <script>` で始められる)
     SOURCE=*) SOURCE=${1#*=}; shift ;;
     REF=*) REF=${1#*=}; shift ;;
-    OWNER=*) OWNER=${1#*=}; shift ;;
-    REPO=*) REPO=${1#*=}; shift ;;
     OUTPUT_PATH=*) OUTPUT_PATH=${1#*=}; shift ;;
     --) shift; break ;;
     *) die_usage "不明な引数: $1 (任意のパスは -- の後に置く)" ;;
@@ -119,16 +111,12 @@ while [ $# -gt 0 ]; do
 done
 
 case $SOURCE in
-  git|gh)
+  git)
     printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$' || die_usage "REF が 40 桁の SHA ではない: '$REF'"
     ;;
   local) ;;
-  *) die_usage "SOURCE は git / gh / local: '$SOURCE'" ;;
+  *) die_usage "SOURCE は git / local: '$SOURCE'" ;;
 esac
-if [ "$SOURCE" = gh ]; then
-  printf '%s' "$OWNER" | grep -Eq '^[A-Za-z0-9._-]+$' || die_usage "OWNER が不正: '$OWNER'"
-  printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9._-]+$' || die_usage "REPO が不正: '$REPO'"
-fi
 
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/compose-review-instr-XXXXXX")
 mkdir -p "$WORK_DIR/files"
@@ -154,21 +142,19 @@ if [ "$SOURCE" = local ]; then
 fi
 if [ "$SOURCE" = git ]; then
   # object 不在でも `git show` の fatal は path 不在と同じ文面になるので、先に commit object を確かめる
-  git cat-file -e "$REF^{commit}" 2>/dev/null || write_fatal "commit object $REF がローカルに無い (gh 経路で取り直す)"
+  git cat-file -e "$REF^{commit}" 2>/dev/null || write_fatal "commit object $REF がローカルに無い"
 fi
 
 # ---------- 取得 ----------
 # fetch_one <path> <out>: 0 = present / 1 = absent。経路障害は write_fatal で止める。
 
 # git_resolve_blob <ref> <path>: <ref> の tree 上で <path> をシンボリックリンクを辿って解決し、通常ファイルなら
-# 解決後のパスを RESOLVED に入れて 0 を返す (作業ツリーの Read / contents API がリンク先を読むのと揃える)。
+# 解決後のパスを RESOLVED に入れて 0 を返す (作業ツリーの Read がリンク先を読むのと揃える)。
 # 不在・ディレクトリ・リポジトリ外 (絶対パス / root より上) を指すリンク・8 段を超える連鎖は 1。
-# LINK_LOG が設定されていれば、辿った先のパス (連鎖の途中と最終) を NUL 区切りでそのファイルに追記する。
 RESOLVED=""
 git_resolve_blob() {
   local ref=$1 p=$2 hop=0 mode type rest part norm target
   while [ "$hop" -le 8 ]; do
-    if [ "$hop" -gt 0 ] && [ -n "${LINK_LOG:-}" ]; then printf '%s\0' "$p" >>"$LINK_LOG"; fi
     # --full-tree: cwd がサブディレクトリでも root 相対で引く / --literal-pathspecs: パス中の * ? [ を glob にしない
     read -r mode type rest < <(git --literal-pathspecs ls-tree --full-tree "$ref" -- "$p" 2>/dev/null) || return 1
     case $mode:$type in
@@ -196,38 +182,12 @@ git_resolve_blob() {
   return 1
 }
 
-encode_path() { jq -rn --arg p "$1" '$p | split("/") | map(@uri | gsub("!"; "%21") | gsub("\\*"; "%2A") | gsub("'"'"'"; "%27") | gsub("\\("; "%28") | gsub("\\)"; "%29")) | join("/")'; }
-
 fetch_one() {
-  local p=$1 out=$2 t err enc
+  local p=$1 out=$2
   case $SOURCE in
     git)
       git_resolve_blob "$REF" "$p" || return 1
       git cat-file blob "$REF:$RESOLVED" >"$out" || write_fatal "git cat-file blob $REF:$RESOLVED が失敗"
-      ;;
-    gh)
-      enc=$(encode_path "$p")
-      # contents API はディレクトリにも 200 で一覧 (JSON) を返すので、先にメタデータの type でファイルであることを確かめる
-      # (確かめないと、PR 作成者が名前を決められる一覧 JSON を本文として取り込む)
-      if ! gh api "repos/$OWNER/$REPO/contents/$enc?ref=$REF" >"$out.meta" 2>"$out.err"; then
-        err=$(head -c 500 "$out.err")
-        case $err in
-          *'HTTP 404'*) return 1 ;;
-          *) write_fatal "gh api contents/$p?ref=$REF が 404 以外で失敗: $err" ;;
-        esac
-      fi
-      t=$(jq -r 'if type == "object" then .type // "" else "dir" end' <"$out.meta") \
-        || write_fatal "gh api contents/$p?ref=$REF の応答を解釈できない"
-      # リンク先が通常ファイルのシンボリックリンクは GitHub が解決して type=file で返す。symlink のままなら解決できないリンク
-      case $t in file) ;; *) return 1 ;; esac
-      if ! gh api -H 'Accept: application/vnd.github.raw' "repos/$OWNER/$REPO/contents/$enc?ref=$REF" >"$out" 2>"$out.err"; then
-        err=$(head -c 500 "$out.err")
-        case $err in
-          *'HTTP 404'*) return 1 ;;
-          *) write_fatal "gh api contents/$p?ref=$REF が 404 以外で失敗: $err" ;;
-        esac
-      fi
-      rm -f "$out.err"
       ;;
     local)
       [ -f "$p" ] || return 1
@@ -321,7 +281,6 @@ else
 fi
 
 [ -n "${ANC_JSON:-}" ] && add_from_json "$ANC_JSON" '.ancestor_review_md[].path' ancestor
-[ -n "${CAND_JSON:-}" ] && add_from_json "$CAND_JSON" '.ancestor_candidates[]' candidate
 for p in ${@+"$@"}; do add_path "$p" extra; done
 
 # root で処理済みのパスに後から role が足された場合も、取得は 1 回だけにする (entries は最後に roles を上書き)
