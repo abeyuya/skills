@@ -20,6 +20,7 @@
 #                         [{path, changed_files_under}]。changed_files_under は Step 3 の間引きの優先度用。
 #                         PR モードは BASE_SHA の tree、ローカルモードは作業ツリーにあるもの
 #   excluded_review_md  : 改行を含む / JSON で正確に表せないため読まずに除外した REVIEW.md の件数 (body で開示)
+#   instruction_files_touched : 変更ファイルに指示ファイル (root の 4 候補か、node_modules/ vendor/ 以外の REVIEW.md) があるか (body で開示)
 #
 # exit: 0 = 正常 / 3 = fatal (JSON は書き出し済み。.fatal に理由) / 2 = 引数エラー (JSON なし) / 1 = 内部エラー (JSON なし)
 #
@@ -183,7 +184,10 @@ jq -n \
               | {path: $c, changed_files_under: ([$n[] | select(startswith($dir))] | length)})
         | sort_by(.path | [scan("/")] | length)
       ),
-      excluded_review_md: (($e | length) - ($ok | length))
+      excluded_review_md: (($e | length) - ($ok | length)),
+      instruction_files_touched: any($n[];
+        . == "AGENTS.md" or . == ".claude/CLAUDE.md" or . == "CLAUDE.md"
+        or (test("(^|/)REVIEW\\.md$") and (test("(^|/)(node_modules|vendor)/") | not)))
     }
   ' >"$OUTPUT_PATH"
 

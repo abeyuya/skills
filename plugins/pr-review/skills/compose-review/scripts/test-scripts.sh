@@ -130,6 +130,7 @@ check "祖先 REVIEW.md は base 側にあるものが root → 親 → 子 の�
 check "REVIEW.md という名前のディレクトリは存在扱いしない・node_modules/ 配下は除外" "$OUT" '[.ancestor_review_md[].path] | (index(["dir/REVIEW.md"]) or index(["node_modules/pkg/REVIEW.md"])) | not'
 check "改行を含むパスの REVIEW.md は除外して件数を返す" "$OUT" '.excluded_review_md == 1'
 check "changed_files_under (apps/ は 3 件、root は全件)" "$OUT" '(.ancestor_review_md[] | select(.path == "apps/REVIEW.md") | .changed_files_under) == 3 and (.ancestor_review_md[] | select(.path == "REVIEW.md") | .changed_files_under) == 11'
+check "REVIEW.md の変更を指示ファイルの変更として返す" "$OUT" '.instruction_files_touched == true'
 cd apps
 run OUT2 0 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE"
 cd "$R"
@@ -176,6 +177,7 @@ printf 'z\n' >> docs/readme.txt
 git add docs/readme.txt
 run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=staged
 check "staged モード" "$OUT" '.changed_files == ["docs/readme.txt"] and [.ancestor_review_md[].path] == ["REVIEW.md"]'
+check "指示ファイル以外の変更だけなら instruction_files_touched は false" "$OUT" '.instruction_files_touched == false'
 run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=worktree
 check "worktree モード (staged 済みは出ない)" "$OUT" '.changed_files == []'
 printf 'z\n' >> apps/api/b.ts
@@ -183,6 +185,15 @@ run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=worktree
 check "worktree モードは未 staged の変更だけを出す" "$OUT" '.changed_files == ["apps/api/b.ts"]'
 git checkout -q -- apps/api/b.ts
 git reset -q docs/readme.txt; git checkout -q -- docs/readme.txt
+mkdir -p .claude
+for f in AGENTS.md CLAUDE.md .claude/CLAUDE.md apps/AGENTS.md node_modules/pkg/REVIEW.md; do
+  # root の候補でない AGENTS.md と、読まないディレクトリの REVIEW.md は方針に影響しない
+  case $f in apps/*|node_modules/*) want=false ;; *) want=true ;; esac
+  printf 'x\n' >> "$f"; git add -- "$f"
+  run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=staged
+  check "$f だけの変更で instruction_files_touched は $want" "$OUT" ".changed_files == [\"$f\"] and .instruction_files_touched == $want"
+  git reset -q --hard
+done
 
 # 一覧を取れないとき (存在しないベース) は fatal
 run OUT 3 bash "$CHANGED" MODE=local DIFF_MODE=commit BASE_BRANCH=no-such-branch
