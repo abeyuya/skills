@@ -178,6 +178,10 @@ run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=staged
 check "staged モード" "$OUT" '.changed_files == ["docs/readme.txt"] and [.ancestor_review_md[].path] == ["REVIEW.md"]'
 run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=worktree
 check "worktree モード (staged 済みは出ない)" "$OUT" '.changed_files == []'
+printf 'z\n' >> apps/api/b.ts
+run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=worktree
+check "worktree モードは未 staged の変更だけを出す" "$OUT" '.changed_files == ["apps/api/b.ts"]'
+git checkout -q -- apps/api/b.ts
 git reset -q docs/readme.txt; git checkout -q -- docs/readme.txt
 
 # 一覧を取れないとき (存在しないベース) は fatal
@@ -211,12 +215,20 @@ check "git 経路は作業ツリーの変更を読まない" "$OUT" '(.files[0].
 cp "$CF" "$T/cf.json"
 cd apps
 run OUT 0 bash "$READ" SOURCE=local --ancestors ../../cf.json
+run OUT2 0 bash "$READ" SOURCE=git REF="$BASE" --ancestors ../../cf.json
 cd "$R"
+check "git: サブディレクトリからでも root 相対で読む" "$OUT2" '[.files[] | select(.status == "present") | .path] | index(["apps/web/REVIEW.md"])'
 check "local: サブディレクトリから相対パスの JSON を渡しても読める" "$OUT" '[.files[] | select(.status == "present") | .path] | index(["apps/web/REVIEW.md"])'
 run OUT 0 bash "$READ" SOURCE=local --root
 check "local 経路は作業ツリーを読む" "$OUT" '(.files[0].escalation_sections | length) == 1'
 git checkout -q -- REVIEW.md
 
+run OUT 0 bash "$READ" SOURCE=git REF="$BASE" --root
+check "基準の見出しが無ければ has_escalation_heading は false" "$OUT" '.has_escalation_heading == false'
+run OUT 2 bash "$READ" SOURCE=git REF=main --root
+[ -z "$OUT" ] && ok "SHA でない REF は引数エラー" || ng "SHA でない REF は引数エラー"
+run OUT 2 bash "$READ" SOURCE=gh REF="$BASE" --root
+[ -z "$OUT" ] && ok "git / local 以外の SOURCE は引数エラー" || ng "git / local 以外の SOURCE は引数エラー"
 run OUT 3 bash "$READ" SOURCE=git REF="$MISSING" --root
 check "read git: commit object が無ければ fatal (候補不在と読まない)" "$OUT" '.fatal | test("ローカルに無い")'
 
@@ -231,10 +243,11 @@ cd "$T"; mkdir r3; cd r3; git init -q
 git config user.email test@example.com; git config user.name test; git config commit.gpgsign false
 printf '# claude\n\n## エスカレーション基準\n- 共有の基準\n' > CLAUDE.md
 ln -s CLAUDE.md AGENTS.md
-mkdir -p shared sub esc loop
+mkdir -p shared sub esc loop dir/REVIEW.md
+printf 'x\n' > dir/REVIEW.md/inner.txt; printf 'x\n' > dir/a.txt   # REVIEW.md という名前のディレクトリの隣だけを変える
 printf '# shared\n\n## エスカレーション基準\n- sub の基準\n' > shared/REVIEW-body.md
 ln -s ../shared/REVIEW-body.md sub/REVIEW.md
-ln -s ../../outside.md esc/REVIEW.md
+ln -s ../../CLAUDE.md esc/REVIEW.md   # root より上を指す。同名の CLAUDE.md が root にあっても読まない
 ln -s REVIEW.md loop/REVIEW.md
 printf 'x\n' > sub/a.txt; printf 'x\n' > esc/a.txt; printf 'x\n' > loop/a.txt
 git add -A; git commit -qm s
@@ -247,7 +260,7 @@ check "git 経路: 相対リンク (../) を解決する" "$OUT" '(.files[] | se
 check "git 経路: リポジトリ外を指すリンク・循環リンクは absent" "$OUT" '[.files[] | select(.path == "esc/REVIEW.md" or .path == "loop/REVIEW.md") | .status] == ["absent", "absent"]'
 run OUT 0 bash "$READ" SOURCE=local --root --ancestors "$T/link.json"
 check "local 経路と git 経路で結果が揃う" "$OUT" '.root_selected == "AGENTS.md" and ([.files[] | select(.status == "present") | .escalation_sections | length] == [1, 1])'
-printf 'y\n' >> sub/a.txt; printf 'y\n' >> esc/a.txt
+printf 'y\n' >> sub/a.txt; printf 'y\n' >> esc/a.txt; printf 'y\n' >> dir/a.txt
 git add -A; git commit -qm s2
 run CF3 0 bash "$CHANGED" MODE=pr HEAD_SHA="$(git rev-parse HEAD)" BASE_SHA="$S3"
 run OUT 0 bash "$READ" SOURCE=git REF="$S3" --ancestors "$CF3"
