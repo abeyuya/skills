@@ -192,9 +192,11 @@ eq "warning" '.warnings[0].action' "forced_comment" report
 
 # ---------------------------------------------------------------------------
 # HANDOFF_PATH: compose-review の完成 JSON をそのまま渡す経路
-# スクリプトは解決済みのパスを返すので、出力先の比較のために揃える (macOS の TMPDIR は symlink で末尾スラッシュ付き)
-tmp_dir="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-build-review-payload.XXXXXXXX")" && pwd -P)"
+# mktemp を下の cd に入れ子にしない (失敗しても `cd ""` は成功するので、trap が cwd を消す)
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-build-review-payload.XXXXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
+# スクリプトは解決済みのパスを返すので、出力先の比較のために揃える (macOS の TMPDIR は symlink で末尾スラッシュ付き)
+tmp_dir="$(cd "$tmp_dir" && pwd -P)"
 HANDOFF="$tmp_dir/hand off.json"
 SHA=0123456789abcdef0123456789abcdef01234567
 OTHER_SHA=89abcdef0123456789abcdef0123456789abcdef
