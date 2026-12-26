@@ -192,7 +192,8 @@ eq "warning" '.warnings[0].action' "forced_comment" report
 
 # ---------------------------------------------------------------------------
 # HANDOFF_PATH: compose-review の完成 JSON をそのまま渡す経路
-tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-build-review-payload.XXXXXXXX")"
+# スクリプトは解決済みのパスを返すので、出力先の比較のために揃える (macOS の TMPDIR は symlink で末尾スラッシュ付き)
+tmp_dir="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-build-review-payload.XXXXXXXX")" && pwd -P)"
 trap 'rm -rf "$tmp_dir"' EXIT
 HANDOFF="$tmp_dir/hand off.json"
 SHA=0123456789abcdef0123456789abcdef01234567
@@ -242,6 +243,13 @@ eq "warnings" '.warnings | map("\(.input) \(.action)") | join(",")' "COMMIT_ID m
 eq "commit_id を補う" '.commit_id' "$SHA"
 eq "機械可読行 (comments 集計のみ)" "$LINES" '<!-- AI-REVIEW-RESULT: must=1 should=0 nit=0 question=0 pre_existing=0 other=0 -->'
 
+run_handoff "HANDOFF commit_id が空文字なら COMMIT_ID で補う" '.commit_id = ""' COMMIT_ID="$SHA"
+eq "commit_id" '.commit_id' "$SHA"
+
+run_handoff "HANDOFF commit_id が無く COMMIT_ID も渡さない" 'del(.commit_id)'
+eq "commit_id を送らない" 'has("commit_id")' "false"
+eq "warnings" '.warnings | map("\(.input) \(.action)") | join(",")' "COMMIT_ID missing" report
+
 run_handoff "HANDOFF 壊れた値は既存の異常系と同じ" '.escalation.escalate = "false" | .external_review.mode = "turbo"'
 eq "warnings" '.warnings | map("\(.input) \(.action)") | join(",")' "EXTERNAL_REVIEW line_omitted,ESCALATION line_omitted" report
 eq "機械可読行" "$LINES" "$RESULT_LINE"
@@ -263,12 +271,13 @@ reject() {
   expect_exit2 HANDOFF_PATH="$HANDOFF" "$@"
 }
 reject "HANDOFF error JSON" '{error: "取得失敗"}'
+reject "HANDOFF error があれば本文が揃っていても投稿しない" '.error = "取得失敗"'
 reject "HANDOFF ローカルモード" '.mode = "local"'
 reject "HANDOFF mode 欠落" 'del(.mode)'
 reject "HANDOFF body 欠落" 'del(.body)' DELEGATION_ID="$UUID"
 reject "HANDOFF comments 欠落" 'del(.comments)'
 reject "HANDOFF レビューした head が COMMIT_ID と違う" '.' COMMIT_ID="$OTHER_SHA"
-reject "HANDOFF COMMIT_ID が SHA でない" '.' COMMIT_ID=FETCH_HEAD
+reject "HANDOFF COMMIT_ID が SHA でない" 'del(.commit_id)' COMMIT_ID=FETCH_HEAD
 reject "HANDOFF DELEGATION_ID の形式不正" '.' DELEGATION_ID="$(printf '%s' "$UUID" | tr a-f A-F)"
 reject "HANDOFF 未知の引数" '.' LABEL_COUNTS='{}'
 
