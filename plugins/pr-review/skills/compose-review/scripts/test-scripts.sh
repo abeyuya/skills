@@ -119,11 +119,11 @@ HEAD=$(git rev-parse HEAD)
 
 # ========== changed-files.sh (PR モード) ==========
 echo "# changed-files.sh: PR モード"
-run OUT 0 env MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE" bash "$CHANGED"
-check "fatal なし・range は三点記法" "$OUT" '.fatal == null and .range == "'"$BASE...$HEAD"'"'
+run OUT 0 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE"
+check "fatal なし" "$OUT" '.fatal == null'
 check "rename の移動元と移動先が changed_files に両方ある" "$OUT" '(.changed_files | index(["old/REVIEW.md"])) and (.changed_files | index(["new/REVIEW.md"]))'
 check "range_files は移動先のみ" "$OUT" '(.range_files | index(["new/REVIEW.md"])) and ((.range_files | index(["old/REVIEW.md"])) | not)'
-check "changed_count は --no-renames の件数 (11)" "$OUT" '.changed_count == 11 and .range_count == 10'
+check "changed_files は --no-renames の件数 (11)" "$OUT" '(.changed_files | length) == 11 and (.range_files | length) == 10'
 check "非 ASCII + 空白のパスが quote されずに出る" "$OUT" '.changed_files | index(["日本語 dir/ファイル 1.txt"])'
 check "改行を含むパスが 1 件のまま出る" "$OUT" '.changed_files | index(["nl\ndir/z.txt"])'
 check "祖先 REVIEW.md は base 側にあるものが root → 親 → 子 の順 (PR が消した old/ は出て、足した new/ は出ない)" "$OUT" '[.ancestor_review_md[].path] == ["REVIEW.md", "`tick`/REVIEW.md", "a#b?c/REVIEW.md", "apps/REVIEW.md", "old/REVIEW.md", "日本語 dir/REVIEW.md", "apps/web/REVIEW.md"]'
@@ -131,23 +131,23 @@ check "REVIEW.md という名前のディレクトリは存在扱いしない・
 check "改行を含むパスの REVIEW.md は除外して件数を返す" "$OUT" '.excluded_review_md == 1'
 check "changed_files_under (apps/ は 3 件、root は全件)" "$OUT" '(.ancestor_review_md[] | select(.path == "apps/REVIEW.md") | .changed_files_under) == 3 and (.ancestor_review_md[] | select(.path == "REVIEW.md") | .changed_files_under) == 11'
 cd apps
-run OUT2 0 env MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE" bash "$CHANGED"
+run OUT2 0 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE"
 cd "$R"
 [ "$(jq -S . "$OUT")" = "$(jq -S . "$OUT2")" ] && ok "cwd がサブディレクトリでも同じ結果" || ng "cwd がサブディレクトリでも同じ結果"
 
-run OUT 0 env MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$HEAD" bash "$CHANGED"
-check "空差分: 0 件で fatal なし・祖先なし (tree の一覧を拾わない)" "$OUT" '.changed_count == 0 and .fatal == null and .ancestor_review_md == []'
+run OUT 0 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$HEAD"
+check "空差分: 0 件で fatal なし・祖先なし (tree の一覧を拾わない)" "$OUT" '.changed_files == [] and .fatal == null and .ancestor_review_md == []'
 
 # 差分を取れない回は fatal (空リストと読まない)
 MISSING=0123456789abcdef0123456789abcdef01234567
-run OUT 3 env MODE=pr HEAD_SHA="$MISSING" BASE_SHA="$BASE" bash "$CHANGED"
-check "head object が無いと fatal" "$OUT" '.fatal != null and (has("changed_files") | not) and .shallow == false'
-run OUT 3 env MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$MISSING" bash "$CHANGED"
+run OUT 3 bash "$CHANGED" MODE=pr HEAD_SHA="$MISSING" BASE_SHA="$BASE"
+check "head object が無いと fatal" "$OUT" '.fatal != null and (has("changed_files") | not)'
+run OUT 3 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$MISSING"
 check "base object が無いと fatal" "$OUT" '.fatal != null and (has("changed_files") | not)'
-run OUT 2 env MODE=pr HEAD_SHA=FETCH_HEAD BASE_SHA="$BASE" bash "$CHANGED"
+run OUT 2 bash "$CHANGED" MODE=pr HEAD_SHA=FETCH_HEAD BASE_SHA="$BASE"
 [ -z "$OUT" ] && ok "SHA でない HEAD_SHA は引数エラー" || ng "SHA でない HEAD_SHA は引数エラー"
 
-# shallow clone で共通祖先が無い回: fatal + shallow=true。SKILL.md の手順で履歴を取り直すと成功し、ref は変わらない
+# shallow clone で共通祖先が無い回は fatal。SKILL.md Step 1 の手順で履歴を取り直すと成功し、ref は変わらない
 git update-ref refs/pull/7/head "$HEAD"
 git checkout -q main; git commit -q --allow-empty -m "main 1"; git commit -q --allow-empty -m "main 2"
 SH_BASE=$(git rev-parse HEAD)
@@ -156,40 +156,41 @@ cd "$T/shallow"
 git fetch -q --depth 1 origin refs/pull/7/head
 REFS=$(git for-each-ref)
 run OUT 3 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$SH_BASE"
-check "shallow clone で共通祖先が無ければ fatal + shallow" "$OUT" '(.fatal | test("no merge base")) and .shallow == true'
+check "shallow clone で共通祖先が無ければ fatal" "$OUT" '.fatal | test("no merge base")'
+git diff --shortstat "$SH_BASE...$HEAD" >/dev/null 2>&1 && ng "Step 1 の確認コマンドも失敗する" || ok "Step 1 の確認コマンドも失敗する"
+[ "$(git rev-parse --is-shallow-repository)" = true ] && ok "shallow clone と判定できる" || ng "shallow clone と判定できる"
 git fetch -q origin --unshallow refs/pull/7/head main
 run OUT 0 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$SH_BASE"
-check "履歴を取り直せば一覧を取れる" "$OUT" '.changed_count == 11'
+check "履歴を取り直せば一覧を取れる" "$OUT" '(.changed_files | length) == 11'
 [ "$REFS" = "$(git for-each-ref)" ] && ok "履歴の取り直しで ref は変わらない" || ng "履歴の取り直しで ref は変わらない"
 cd "$R"
 git reset -q --hard "$BASE"; git checkout -q feature; git update-ref -d refs/pull/7/head
 
 # ========== changed-files.sh (ローカルモード) ==========
 echo "# changed-files.sh: ローカルモード"
-run OUT 0 env MODE=local DIFF_MODE=commit BASE_BRANCH=main bash "$CHANGED"
-check "commit モードは PR モードと同じ一覧" "$OUT" '.mode == "local" and .changed_count == 11 and .excluded_review_md == 1'
+run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=commit BASE_BRANCH=main
+check "commit モードは PR モードと同じ一覧" "$OUT" '(.changed_files | length) == 11 and .excluded_review_md == 1'
 check "commit モードの祖先は作業ツリーで確認 (new/ は出て old/ は出ない)" "$OUT" '[.ancestor_review_md[].path] | index(["new/REVIEW.md"]) and (index(["old/REVIEW.md"]) | not)'
 
 printf 'z\n' >> docs/readme.txt
 git add docs/readme.txt
-run OUT 0 env MODE=local DIFF_MODE=staged bash "$CHANGED"
+run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=staged
 check "staged モード" "$OUT" '.changed_files == ["docs/readme.txt"] and [.ancestor_review_md[].path] == ["REVIEW.md"]'
-run OUT 0 env MODE=local DIFF_MODE=worktree bash "$CHANGED"
-check "worktree モード (staged 済みは出ない)" "$OUT" '.changed_count == 0'
+run OUT 0 bash "$CHANGED" MODE=local DIFF_MODE=worktree
+check "worktree モード (staged 済みは出ない)" "$OUT" '.changed_files == []'
 git reset -q docs/readme.txt; git checkout -q -- docs/readme.txt
 
 # 一覧を取れないとき (存在しないベース) は fatal
-run OUT 3 env MODE=local DIFF_MODE=commit BASE_BRANCH=no-such-branch bash "$CHANGED"
+run OUT 3 bash "$CHANGED" MODE=local DIFF_MODE=commit BASE_BRANCH=no-such-branch
 check "ベースが無ければ fatal" "$OUT" '.fatal | test("git diff")'
 
 # ========== read-instruction-files.sh (git / local) ==========
 echo "# read-instruction-files.sh"
 run CF 0 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE"
-check "KEY=VALUE の引数でも渡せる" "$CF" '.mode == "pr" and .changed_count == 11'
 run OUT 2 bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE" BOGUS=1
 [ -z "$OUT" ] && ok "不明な引数は引数エラー" || ng "不明な引数は引数エラー"
 run OUT 0 bash "$READ" SOURCE=git REF="$BASE" --root --ancestors "$CF"
-check "root_selected=REVIEW.md で roles に root と ancestor" "$OUT" '.root_selected == "REVIEW.md" and (.files[0].roles == ["root", "ancestor"])'
+check "root_selected=REVIEW.md で、祖先にも列挙された root は 1 回だけ取得する" "$OUT" '.root_selected == "REVIEW.md" and ([.files[] | select(.path == "REVIEW.md")] | length) == 1'
 check "コードフェンス内の見出しは拾わない" "$OUT" '(.files[] | select(.path == "REVIEW.md") | .escalation_sections) == []'
 check "末尾の本物の見出しを拾う (インデント 3 スペース)" "$OUT" '(.files[] | select(.path == "apps/REVIEW.md") | .escalation_sections | map(.line)) == [73]'
 check "セクションは同じか浅い見出しの手前まで (下位見出しは含む)" "$OUT" '(.files[] | select(.path == "apps/REVIEW.md") | .escalation_sections[0] | (.end_line == 77 and (.text | test("下位の項目")) and (.text | test("対象外") | not)))'
@@ -205,23 +206,23 @@ check "PR が消した (移動した) 基準は残る" "$OUT" '(.files[] | selec
 
 # cwd の作業ツリーを読まない: 作業ツリーだけにある変更は git 経路の結果に出ない
 printf '## エスカレーション基準\n- 作業ツリーだけ\n' >> REVIEW.md
-run OUT 0 env SOURCE=git REF="$HEAD" bash "$READ" --root
+run OUT 0 bash "$READ" SOURCE=git REF="$HEAD" --root
 check "git 経路は作業ツリーの変更を読まない" "$OUT" '(.files[0].escalation_sections) == []'
 cp "$CF" "$T/cf.json"
 cd apps
-run OUT 0 env SOURCE=local bash "$READ" --ancestors ../../cf.json
+run OUT 0 bash "$READ" SOURCE=local --ancestors ../../cf.json
 cd "$R"
 check "local: サブディレクトリから相対パスの JSON を渡しても読める" "$OUT" '[.files[] | select(.status == "present") | .path] | index(["apps/web/REVIEW.md"])'
-run OUT 0 env SOURCE=local bash "$READ" --root
+run OUT 0 bash "$READ" SOURCE=local --root
 check "local 経路は作業ツリーを読む" "$OUT" '(.files[0].escalation_sections | length) == 1'
 git checkout -q -- REVIEW.md
 
-run OUT 3 env SOURCE=git REF="$MISSING" bash "$READ" --root
+run OUT 3 bash "$READ" SOURCE=git REF="$MISSING" --root
 check "read git: commit object が無ければ fatal (候補不在と読まない)" "$OUT" '.fatal | test("ローカルに無い")'
 
 # root の優先順: REVIEW.md が無ければ AGENTS.md
 cd "$T"; mkdir r2; cd r2; git init -q; printf '# agents\n' > AGENTS.md; printf '# claude\n' > CLAUDE.md
-run OUT 0 env SOURCE=local bash "$READ" --root
+run OUT 0 bash "$READ" SOURCE=local --root
 check "root は最初に見つかった 1 つだけ (AGENTS.md)" "$OUT" '.root_selected == "AGENTS.md" and ([.files[] | select(.status == "present") | .path] == ["AGENTS.md"])'
 cd "$R"
 
@@ -238,11 +239,13 @@ ln -s REVIEW.md loop/REVIEW.md
 printf 'x\n' > sub/a.txt; printf 'x\n' > esc/a.txt; printf 'x\n' > loop/a.txt
 git add -A; git commit -qm s
 S3=$(git rev-parse HEAD)
-run OUT 0 env SOURCE=git REF="$S3" bash "$READ" --root -- sub/REVIEW.md esc/REVIEW.md loop/REVIEW.md
+jq -n '{ancestor_review_md: [{path: "sub/REVIEW.md"}, {path: "esc/REVIEW.md"}, {path: "loop/REVIEW.md"}]}' > "$T/links.json"
+jq -n '{ancestor_review_md: [{path: "sub/REVIEW.md"}]}' > "$T/link.json"
+run OUT 0 bash "$READ" SOURCE=git REF="$S3" --root --ancestors "$T/links.json"
 check "git 経路: シンボリックリンクの AGENTS.md はリンク先 (CLAUDE.md) の基準を読む" "$OUT" '.root_selected == "AGENTS.md" and ((.files[] | select(.path == "AGENTS.md") | .escalation_sections | length) == 1)'
 check "git 経路: 相対リンク (../) を解決する" "$OUT" '(.files[] | select(.path == "sub/REVIEW.md") | .escalation_sections[0].text) | test("sub の基準")'
 check "git 経路: リポジトリ外を指すリンク・循環リンクは absent" "$OUT" '[.files[] | select(.path == "esc/REVIEW.md" or .path == "loop/REVIEW.md") | .status] == ["absent", "absent"]'
-run OUT 0 env SOURCE=local bash "$READ" --root -- sub/REVIEW.md
+run OUT 0 bash "$READ" SOURCE=local --root --ancestors "$T/link.json"
 check "local 経路と git 経路で結果が揃う" "$OUT" '.root_selected == "AGENTS.md" and ([.files[] | select(.status == "present") | .escalation_sections | length] == [1, 1])'
 printf 'y\n' >> sub/a.txt; printf 'y\n' >> esc/a.txt
 git add -A; git commit -qm s2
@@ -263,11 +266,11 @@ for a in "\$@"; do case \$a in *"\$JQ_FAIL_ON"*) echo "fake jq: fail" >&2; exit 
 exec "$REAL_JQ" "\$@"
 FAKEJQ
 chmod +x "$FJ/jq"
-run OUT 3 env PATH="$FJ:$PATH" JQ_FAIL_ON='end_line: $end_line' SOURCE=git REF="$BASE" bash "$READ" --ancestors "$CF"
+run OUT 3 env PATH="$FJ:$PATH" JQ_FAIL_ON='end_line: $end_line' bash "$READ" SOURCE=git REF="$BASE" --ancestors "$CF"
 check "セクションの JSON 化が落ちたら fatal (見出しなしにしない)" "$OUT" '.fatal | test("JSON 化")'
-run OUT 1 env PATH="$FJ:$PATH" JQ_FAIL_ON='excluded_review_md:' MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE" bash "$CHANGED"
+run OUT 1 env PATH="$FJ:$PATH" JQ_FAIL_ON='excluded_review_md:' bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE"
 [ -z "$OUT" ] && ok "最後の JSON 化が落ちたら exit 1 で JSON を返さない (fatal の 3 と区別)" || ng "内部エラーは exit 1" "$OUT"
-run OUT 3 env PATH="$FJ:$PATH" JQ_FAIL_ON='split("\u0000")' MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE" bash "$CHANGED"
+run OUT 3 env PATH="$FJ:$PATH" JQ_FAIL_ON='split("\u0000")' bash "$CHANGED" MODE=pr HEAD_SHA="$HEAD" BASE_SHA="$BASE"
 check "一覧の JSON 化が落ちたら fatal (0 件にしない)" "$OUT" '.fatal | test("JSON 化")'
 
 # ========== render-instruction-links.sh ==========

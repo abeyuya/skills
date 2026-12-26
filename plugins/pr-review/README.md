@@ -22,16 +22,10 @@ PR レビューを **1 つの Review として投稿** し、過去スレッド�
 
 Claude Code 組み込みの `code-review` は併用しない (fan-out / verify をしたかどうかが版と環境で変わり、縮退を判定できないため)。`code-review` の視点も欲しいときは、PR を作る前などに `/code-review` を単独で実行する。
 
-`compose-review` は 5-2 の結末を **機械可読フィールド `external_review`** (8 キー固定: `{"skill": "scan-diff-findings"|"none", "mode": "agent"|"partial"|"inline"|"empty"|null, "verify_degraded": true|false|null, "finders": N|null, "finders_expected": N|null, "findings": N, "omitted": N, "reason": "…"|null}`。正典は [`skills/compose-review/SKILL.md`](skills/compose-review/SKILL.md) Step 6) としてハンドオフ JSON に必ず含める。人間向けの開示文 (総括 `body`) と機械向けの `external_review` の両方を必須にしているのは、開示が prose だけだと 1 文の書き漏らしで「黙って退化していた」状態に戻るため。`run-pr-review` は Step 6 の報告に、`run-local-review` は markdown ヘッダと報告にこの値を必ず載せる。
+併用の結末 (未併用 / Agent ツール無しでの縮退 / 観点の欠け / verify の不成立) は、総括 `body` の開示文と、ハンドオフ JSON の `external_review` の両方に残る。PR では `external_review` が Review body の機械可読行 `AI-REVIEW-EXTERNAL` になるので、CI は本文を読まずに縮退を判定できる。
 
-- `skill == "none"` → 外部レビュー未併用。
-- `mode == "inline"` → Agent ツールが使えず、同じコンテキストでの逐次自己適用にフォールバックした (自前レビューとの独立性が限定的)。
-- `mode == "partial"` (`finders < finders_expected`) → fan-out したが一部の観点の結果しか得られなかった (網羅性が限定的)。
-- `mode == "empty"` → `scan-diff-findings` は応答したが「対象差分なし」を返した (scope 不一致で実質未併用)。
-- `verify_degraded == true` → adversarial verify が全件成立しなかった (指摘は未検証)。
-- いずれも総括 `body` の開示対象。`mode == "agent"` かつ verify 正常なら開示しない。
-
-PR 経路では、この値が Review body に `<!-- AI-REVIEW-EXTERNAL: skill=… mode=… verify_degraded=… finders=n/m findings=n omitted=n -->` の 1 行として埋め込まれる。これにより GitHub 上にも機械可読な痕跡が残り、CI は総括本文の prose を読まずに「外部レビューが併用されたか / 縮退したか」を判定できる (詳細は `post-pr-review` の [`references/machine-readable-lines.md`](skills/post-pr-review/references/machine-readable-lines.md) の「外部レビュー行 (`AI-REVIEW-EXTERNAL`)」節)。
+- キーと値の意味: [`skills/compose-review/SKILL.md`](skills/compose-review/SKILL.md) Step 6
+- 機械可読行の書式: `post-pr-review` の [`references/machine-readable-lines.md`](skills/post-pr-review/references/machine-readable-lines.md)「外部レビュー行 (`AI-REVIEW-EXTERNAL`)」
 
 ### 呼び出し構成とネスト深さ
 
@@ -186,7 +180,7 @@ SKILL.md に書いた GitHub MCP のツール名 (`pull_request_read` など)・
 
 例外は `distill-pr-reviews`: 収集ロジックが bash スクリプト (`scripts/collect-signals.sh`) にあり、bash からは MCP ツールを呼べないため **gh チャネル専用** (gh が使えない環境では実行できない)。PR 一覧 (`gh pr list`) と PR 詳細の取得が GraphQL なので、gh の REST だけが通るクラウドセッションでも実行できない。
 
-なお PR 差分と指示ファイルの取得 (`compose-review`) は **git だけで行い (read-only fetch + `git diff` / `git show`)、どちらのチャネルにも依存しない**。そのため PR の所属リポジトリの checkout が必要で、差分を取れなければレビューせずにエラーで止まる。shallow clone で共通祖先が無いときは、履歴を 1 回だけ取り直す (`git fetch --unshallow`)。変更ファイル一覧・祖先 `REVIEW.md` の列挙・指示ファイルの全文取得と `エスカレーション基準` 見出しの検出・「参照した指示ファイル」のリンク描画・件数上限の適用と `label_counts` の集計は、入力で結果が決まる処理なので bash + jq スクリプト (`skills/compose-review/scripts/`) に切り出してある。スクリプトのテストは `bash plugins/pr-review/skills/compose-review/scripts/test-scripts.sh` で実行できる (一時 git リポジトリで検証する)。
+PR 差分と指示ファイルの取得 (`compose-review`) は **git だけで行い、どちらのチャネルにも依存しない**。そのため PR の所属リポジトリの checkout が必要で、差分を取れなければレビューせずにエラーで止まる。取得や集計を行うスクリプトは `skills/compose-review/scripts/` にあり、テストは `bash plugins/pr-review/skills/compose-review/scripts/test-scripts.sh` で実行できる。
 
 ## レビューの委譲 (`delegate-pr-review`)
 
