@@ -6,7 +6,7 @@
 
 本 skill は投稿する Review の `body` に **ラベル別指摘件数の機械可読サマリ行を必ず 1 行埋め込む**。CI (GitHub Actions の required status check 等) が「AI レビュー済みか / ブロッキング指摘が残っているか」を機械判定するための **公開契約 (CI がパースする契約)** として扱い、後方互換に注意して変更する (キー追加は可、既存キーの削除 / 意味変更 / 順序変更は契約変更扱い)。**この但し書きは本書が規定する 3 行すべて (`AI-REVIEW-RESULT` / `AI-REVIEW-EXTERNAL` / `AI-REVIEW-ESCALATE`) に適用される**。
 
-**本書の規則は `../scripts/build-review-payload.sh` が機械的に実行する** (`../SKILL.md` 手順 1)。モデルが件数を数えたり行を手で組み立てたりしない — 1 回の数え間違いで must 指摘のある PR が required check を通ってしまうため。本書は契約の正典で、スクリプトはその実装 (規則を変えるときは本書・スクリプト・`../scripts/test-build-review-payload.sh` を同時に更新する)。
+**本書の規則は `../scripts/build-review-payload.sh` が機械的に実行する** (`../SKILL.md` 手順 1)。モデルが件数を数えたり行を手で組み立てたりしない — 1 回の数え間違いで must 指摘のある PR が required check を通ってしまうため。本書は契約の正典で、スクリプトはその実装 (規則を変えるときは本書・スクリプト・`../scripts/test-build-review-payload.sh` を同時に更新する)。`delegate-pr-review` の `scripts/find-review.sh` もこれらの行を読むので、書式・縮退の条件を変えるときはそのテストとともに揃える。
 
 ## フォーマット
 
@@ -100,6 +100,6 @@ caller から `escalation` (prompt 経由では `ESCALATION`。1 行の JSON。`
 <caller から渡された総括本文 (指摘なし時は「特に指摘なし」相当)>
 ```
 
-`DELEGATION_ID` が渡された回だけ、この末尾に空行と `<!-- delegate-pr-review:request=<uuid> -->` の独立した 1 行が付く (`delegate-pr-review` が依頼と Review を対応付けるためのマーカーで、CI 向けの契約ではない)。
+`DELEGATION_ID` が渡された回だけ、この末尾に空行と `<!-- delegate-pr-review:request=<uuid> -->` の独立した 1 行が付く。各指摘 (`comments[].body`) の末尾にも同じ行が付く (`delegate-pr-review` が依頼と Review を対応付けるためのマーカーで、CI 向けの契約ではない)。
 
 マーカー行の後の空行は、blockquote の lazy continuation で機械可読行が取り込まれるのを防ぐためのもの。

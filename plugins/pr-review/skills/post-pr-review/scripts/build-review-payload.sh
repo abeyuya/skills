@@ -31,7 +31,8 @@
 #   - 上の 4 キーのどれかが無い → warnings に missing を積んで続行する
 #     (`commit_id` は COMMIT_ID で補う)
 #   - `escalation.escalate` が false → AI-REVIEW-ESCALATE 行を出さない (基準を持たない利用側の出力を増やさないため)
-#   - DELEGATION_ID → body の末尾に `<!-- delegate-pr-review:request=<uuid> -->` を付ける
+#   - DELEGATION_ID → body と comments[].body の末尾に `<!-- delegate-pr-review:request=<uuid> -->` を付ける
+#     (指摘にも付けるのは、GitHub のコメント通知が Review の本文を伴わず、指摘だけで委譲分と見分けられるようにするため)
 #
 # 規則 (共通):
 #   string で渡された `label_counts` / `external_review` / `escalation` はスクリプト側で JSON として parse を試み、失敗すれば異常系として扱う
@@ -138,7 +139,12 @@ case $1 in
     jq --arg commit_id "$commit_id" --arg delegation_id "$delegation_id" '
       (if (.escalation | type) == "object" and .escalation.escalate == false then del(.escalation) else . end)
       | (if (.commit_id == null or .commit_id == "") and $commit_id != "" then .commit_id = $commit_id else . end)
-      | (if $delegation_id != "" then .body += "\n\n<!-- delegate-pr-review:request=\($delegation_id) -->" else . end)
+      | "\n\n<!-- delegate-pr-review:request=\($delegation_id) -->" as $marker
+      # body が string でない指摘には足さない (足すと string になり、欠落のまま投稿が通ってしまう)
+      | if $delegation_id == "" then . else
+          .body += $marker
+          | (.comments[]? | objects | .body | strings) += $marker
+        end
     ' "$handoff" > "$input" || die "HANDOFF_PATH の変換に失敗: $handoff"
     ;;
   *)

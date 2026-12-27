@@ -39,7 +39,7 @@ description: PR の過去レビュースレッドのうち、指摘どおりに�
 
 `THREAD_RESOLVE_SCOPE=none` の場合は何もせず終了する。
 
-`CHANNEL=gh-rest` の場合も、スレッドの取得・返信・resolve をせずに終え、Step 5 で見送ったことを caller に報告する。REST には resolve が無く、返信だけ先に投稿すると「resolve します」と書いたまま畳まれないスレッドが残るため。CCR 専用ルートを使わない理由は plugin README「GitHub アクセスチャネル」。
+`CHANNEL=gh-rest` の場合も、スレッドの取得・返信・resolve をせずに終え、Step 5 で見送ったことを caller に報告する。REST には resolve が無く、返信だけ先に投稿すると「resolve します」と書いたまま畳まれないスレッドが残るため。CCR 専用ルートを使わない理由は `run-pr-review` Step 1-2。
 
 ### Step 1. レビュースレッド一覧を取得する
 

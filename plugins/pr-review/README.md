@@ -1,283 +1,48 @@
 # pr-review plugin
 
-PR レビューを **1 つの Review として投稿** し、過去スレッドを安全に **resolve** するための skill 群、PR 作成前のローカルブランチを対象に AI レビューを行いチャット + markdown ファイルへ出力する skill、PR のレビューをサブエージェントか別のセッションに委譲して結果に対応する skill、およびレビューコメントの **スタイル参考ガイド** をスラッシュコマンドとしてまとめて提供する。
+PR レビューを **1 つの Review として投稿** し、修正済みの過去スレッドを **resolve** する Claude Code / Codex 向けの skill 群。PR を作る前のローカルレビュー、レビューの別コンテキストへの委譲、過去のレビューからの方針の蒸留も含む。
+
+何をレビューするか (技術観点) は、利用側のリポジトリに置く `REVIEW.md` 等で決める。plugin が持つのは手順と、書き方の既定 (重要度ラベル / ノイズ抑制 / 粒度) だけ。
 
 ## 提供 skill / command
 
-- `skills/run-pr-review`: PR レビュー一式 (PR 取得 → `compose-review` でレビュー本文生成 → 投稿 → 過去スレッド resolve) を 1 コマンドで実行する thin orchestrator skill。caller はこれを呼ぶだけで済む。
-- `skills/compose-review`: PR 差分 or ローカルブランチ差分に対してレビュー本文 (`body` / `event` / `comments[]`) を生成する skill。`/pr-review-style-reference` とプロジェクト指示ファイルを読み込んでレビュー方針を決め、結果の JSON を `HANDOFF_PATH` のファイルで caller に渡す (契約の正典は [`skills/compose-review/SKILL.md`](skills/compose-review/SKILL.md)「caller 向け呼び出し契約」と Step 6)。指摘は自前レビューを必ず行い、加えて外部レビュー (`scan-diff-findings`) を常に併用して指摘をマージする (併用できなかったときだけ自前単独で、その場合は理由を総括 `body` に 1 文開示する)。`run-pr-review` / `run-local-review` のいずれからも現在コンテキストで直接 (Skill ツール経由) 呼ばれる。
-- `skills/scan-diff-findings`: 差分 (ref range / ブランチ / staged / worktree) を対象に **観点別 finder の fan-out → 各 finding の adversarial verify → マージ** を行い、`path` / `line` / 要約 / 重大度 (`high` / `medium` / `low`) に正規化した findings JSON を `FINDINGS_PATH` にファイル書き出しする read-only レビュースキル。`compose-review` Step 5-2 が外部レビューとして併用する (後述「外部レビューの併用」)。Agent ツールが使えない環境では観点リストを現在コンテキストで逐次自己適用するフォールバックを持つ。ファイル編集 / GitHub 投稿 / working tree を変える git 操作は行わない。
-- `skills/post-pr-review`: レビュー本文 + インラインコメント群を 1 つの GitHub Review として投稿する。投稿経路は 3 チャネル対応 (`CHANNEL=gh` / `gh-rest`: `gh api .../reviews` の 1 コール / `CHANNEL=mcp`: GitHub MCP ツールで pending review を組み立てて submit。詳細は後述「GitHub アクセスチャネル」)。Review body には AI 自動投稿マーカーと **機械可読サマリ行** (`<!-- AI-REVIEW-RESULT: must=0 should=1 ... -->`) を自動で付与する (後述「機械可読サマリ行 (CI からの機械判定)」)。マーカー / 機械可読行の付与と件数集計は `scripts/build-review-payload.sh` (bash + jq) が機械的に行い、モデルは手で数えない (回帰テスト: `bash plugins/pr-review/skills/post-pr-review/scripts/test-build-review-payload.sh`)。
-- `skills/resolve-pr-threads`: 過去のレビュースレッドのうち修正済みのものだけを `resolveReviewThread` で resolve する。`THREAD_RESOLVE_SCOPE` (`all` / `own` / `none`) で範囲を制御。gh の REST だけが使える環境 (`CHANNEL=gh-rest`) では resolve を見送り、見送ったことを報告する。
-- `skills/run-local-review`: 現在のローカルブランチを対象に PR 作成前の AI レビューを行い、結果を **チャット + markdown ファイル** に出力する thin orchestrator skill (GitHub 投稿は行わない)。レビュー本文生成は `compose-review` に委譲する点で `run-pr-review` と対称で、両者とも sub-agent を立てず現在コンテキストで `compose-review` を直接呼ぶ。
-- `skills/distill-pr-reviews`: 期間内 merged PR のレビューコメント (AI 自動投稿 + 人間レビュー両方) を集約し、REVIEW.md に追記する価値のある指摘候補を `proposals.md` として出力する skill。一般的なレビュー観点 (レビュアーが REVIEW.md なしでも指摘するもの) は重要度を下げ (出典から固有の文脈を読み取れなければ採用候補にせず、`[汎用観点]` 付きの保留 / 棄却に降格する)、プロジェクト固有の観点 (ドメインの不変条件 / モジュール境界 / 社内 API の落とし穴 / 命名・用語の規約等) を重点的に抽出する。バグ修正PR (fix型title / bugラベル / revert 等で検知) の修正diffも抽出源にし、コメントの付かない hotfix からも再発防止のレビュー観点を抽出する (`MAX_BUGFIX_DIFFS` で diff 取得上限を制御)。信号収集はスクリプト、最終的な採否分類 (`accept` / `hold` / `reject`) とクラスタリングと配置先決定は AI が行う。各候補には **配置先 REVIEW.md** (root / `apps/web/REVIEW.md` 等のディレクトリ別) を付けて振り分け、配置先ごとにそのまま追記できる断片 (`review-md/<dir>/REVIEW.md`) も出力する (既存 REVIEW.md の配置に寄せるため default branch の tree を 1 コール取得する。**中身は読まない**)。read-only で REVIEW.md 編集 / PR 作成は行わない。**収集スクリプトが `gh` CLI に依存するため gh チャネル専用** (gh が使えない環境では動かない。後述「GitHub アクセスチャネル」参照)。
-- `skills/delegate-pr-review`: 作成済み PR を **実装履歴を渡さないレビュー役に委譲** し、元の会話で指摘の検討・修正・push・返信まで行う skill。Codex は新規コンテキストの subagent の結果を待ち、Claude はネスト起動が使える環境ではサブエージェント、クラウドでは別セッションから完了通知を受ける (後述「レビューの委譲」)。
-- `commands/pr-review-style-reference`: `/pr-review-style-reference` で呼び出す **スタイル参考ガイド** (重要度ラベル / ノイズ抑制 / 粒度ガイド / 重複回避 / CI 扱い)。レビューコメントの書き方・体裁が対象で、技術観点 (何を見るか) は対象外。`compose-review` から内部的に呼ばれる。
+直接呼ぶもの:
 
-レビュー方針は caller (ユーザー) に委ねる前提。本スタイル参考ガイドは「そのまま採用 / 上に caller のカスタム指示を重ねる / 採用せず無視する」のいずれの使い方も可能。技術観点 (何をレビューするか) は caller 側で別途指定する想定。
+| 名前 | 用途 |
+|---|---|
+| [`run-pr-review`](skills/run-pr-review/SKILL.md) | PR のレビューを作成・投稿し、修正済みの過去スレッドを resolve する |
+| [`run-local-review`](skills/run-local-review/SKILL.md) | PR を作る前のローカルブランチをレビューし、チャットと markdown ファイルに出す。GitHub には投稿しない |
+| [`delegate-pr-review`](skills/delegate-pr-review/SKILL.md) | 作成済み PR のレビューを、実装履歴を渡さないサブエージェントか別セッションに任せ、指摘には元の会話で対応する |
+| [`distill-pr-reviews`](skills/distill-pr-reviews/SKILL.md) | 期間内の merged PR のレビューとバグ修正から、`REVIEW.md` に足す候補を `proposals.md` に出す。`REVIEW.md` は編集しない |
 
-## 外部レビューの併用 (自前レビュー + `scan-diff-findings` → マージ)
+上の skill から呼ばれるもの:
 
-`compose-review` は **自前レビューを必ず行った上で** `scan-diff-findings` を併用し、両者の指摘をマージする (重複は同一 `path:line` + 同主旨で 1 件に集約、重要度競合は高い方を採用)。Agent ツールが使えない環境でも、`scan-diff-findings` が現在コンテキストでの逐次自己適用にフォールバックするので併用できる。呼び出せない / 結果を得られない回だけ自前レビュー単独になり、**その事実と理由を総括 `body` (`## 総合判断` 末尾) に 1 文記載する** (黙って自前単独へ退化しない)。
+| 名前 | 用途 |
+|---|---|
+| [`compose-review`](skills/compose-review/SKILL.md) | レビュー方針を読み、差分からレビュー本文と指摘を作る |
+| [`scan-diff-findings`](skills/scan-diff-findings/SKILL.md) | 観点別のサブエージェントで差分を調べ、別のサブエージェントで検証した指摘を返す |
+| [`post-pr-review`](skills/post-pr-review/SKILL.md) | レビューを 1 つの Review として投稿する。ほかの skill や CI から直接呼んでもよい (入力: [`payload-schema.md`](skills/post-pr-review/references/payload-schema.md)) |
+| [`resolve-pr-threads`](skills/resolve-pr-threads/SKILL.md) | 修正済みと確かめられた過去スレッドだけを resolve する |
+| [`/pr-review-style-reference`](commands/pr-review-style-reference.md) | 重要度ラベルと書き方のガイド。利用側の指示で上書きできる |
 
-Claude Code 組み込みの `code-review` は併用しない (fan-out / verify をしたかどうかが版と環境で変わり、縮退を判定できないため)。`code-review` の視点も欲しいときは、PR を作る前などに `/code-review` を単独で実行する。
+## 導入
 
-併用の結末 (未併用 / Agent ツール無しでの縮退 / 観点の欠け / verify の不成立) は、総括 `body` の開示文と、ハンドオフ JSON の `external_review` の両方に残る。PR では `external_review` が Review body の機械可読行 `AI-REVIEW-EXTERNAL` になるので、CI は本文を読まずに縮退を判定できる。
+### ローカル Claude Code
 
-- キーと値の意味: [`skills/compose-review/SKILL.md`](skills/compose-review/SKILL.md) Step 6
-- 機械可読行の書式: `post-pr-review` の [`references/machine-readable-lines.md`](skills/post-pr-review/references/machine-readable-lines.md)「外部レビュー行 (`AI-REVIEW-EXTERNAL`)」
-
-### 呼び出し構成とネスト深さ
-
-sub-agent はネスト起動できる (既定でメイン会話から 3 階層まで。`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` で変更可)。本 plugin の呼び出し構成と、各段が消費する深さは次のとおり:
-
-```text
-run-pr-review / run-local-review    (caller のコンテキスト)
-└─ compose-review                   Skill ツール。同一コンテキスト (深さを消費しない)
-   └─ scan-diff-findings            Skill ツール。同一コンテキスト (深さを消費しない)
-      └─ finder / verifier          Agent ツール。+1 階層。末端 (さらに sub-agent を起動しない)
+```bash
+/plugin marketplace add abeyuya/skills
+/plugin install pr-review@abeyuya-skills
 ```
 
-- メイン会話から呼べば 1 階層しか使わない。caller 自身が sub-agent の中から呼んでもよい。
-- ネスト上限に達した階層で呼ばれた場合、Agent が使えないため `scan-diff-findings` は現在コンテキストでの逐次自己適用に縮退し、`external_review.mode=inline` として開示される。
-- orchestrator は `compose-review` を sub-agent にせず直接呼ぶ (理由は [`skills/compose-review/SKILL.md`](skills/compose-review/SKILL.md)「caller 向け呼び出し契約」)。
+更新の受け取り方と、[apm](https://github.com/microsoft/apm) での導入は [リポジトリの README](../../README.md) を参照。
 
-## caller プロジェクトのレビュー方針の置き方
-
-`compose-review` (`run-pr-review` / `run-local-review` のいずれからも現在コンテキストで直接呼ばれる) は **リポジトリ root の以下のファイルを自動で読み込む** (この順で最初に見つかった 1 つだけ):
-
-1. `REVIEW.md` — レビュー専用の最上位指示 (推奨)
-2. `AGENTS.md` — agent 全般向けの fallback
-3. `.claude/CLAUDE.md` — Claude Code 全般向けの fallback (`.claude/` 配下に置く流儀)
-4. `CLAUDE.md` — Claude Code 全般向けの fallback (リポジトリ root に置く流儀)
-
-**PR のレビューでは base ブランチ側の内容を読む** (`run-local-review` は作業ツリーを読む)。PR が指示ファイルを新設・編集・移動・削除しても、その PR 自身のレビューには効かず、マージ後の PR から効く。レビュー対象の作成者が、同じ PR でレビュー方針やエスカレーション基準を緩めることを防ぐため。指示ファイルを変える PR には、その旨を総括に 1 文載せる。書き換えた方針を試すときは、マージ前に `run-local-review` を実行する。
-
-個別ファイルパスを skill 引数で渡す方式は持たない。Claude Code 全般指示が `.claude/CLAUDE.md` と `CLAUDE.md` の両方に存在する場合は `.claude/CLAUDE.md` のみが採用される (連結はしない)。
-
-### ディレクトリ別方針 (monorepo 向け)
-
-root の共通方針に加え、**変更ファイルの祖先ディレクトリにある `REVIEW.md`** が root → 親 → 子の順に読み込まれる。パッケージごとに方針を分けたい monorepo では、root を触らずに各ディレクトリへ `REVIEW.md` を置けばよい。
-
-```text
-REVIEW.md                       # 全体共通
-apps/web/REVIEW.md              # apps/web/ 配下
-apps/web/src/auth/REVIEW.md     # 認証まわり
-apps/api/REVIEW.md              # apps/api/ 配下
-```
-
-- `apps/web/src/auth/login.ts` の指摘 → root → web → auth の方針を適用
-- `apps/api/src/users.ts` の指摘 → root → api を適用 (web / auth は適用しない)
-
-補足:
-
-- 各方針は **出典ディレクトリの配下にだけ** 適用される。親の方針は子に継承され、矛盾する論点だけ子が優先される。
-- レビュー全体の書式・言語・総括の構成は root の共通方針に従う。
-- 階層探索の対象は `REVIEW.md` だけ (配下の `AGENTS.md` / `CLAUDE.md` は読まれない)。`node_modules/` / `vendor/` 配下も読まれない。
-- `エスカレーション基準` 見出しは各階層に置ける。root の基準は差分全体、`apps/web/REVIEW.md` の基準は `apps/web/` 配下に照らされ、どれか 1 件でも該当すれば `escalate: true` になる。
-- 読み込む方針が多すぎるとコンテキストを圧迫するため、祖先の `REVIEW.md` は **10 個程度まで** が目安。超えた分は総括 `body` の `## レビュー観点` に「方針として不採用」として開示される。
-- 実際に読み込んだ指示ファイルは、総括 `body` 末尾 (`## 良かった点` の後) の `## レビュー観点` セクションに出典として一覧される (PR モードは読み込んだ base 側のパーマリンク。`## 良かった点` から末尾までを切り出している caller は、このセクションで区切るよう更新が必要)。同セクションには自前レビューが採用した観点と、`scan-diff-findings` が起動した観点のスラッグも並ぶ。
-- root に候補が無く配下の `REVIEW.md` だけを置いた場合も動く。**この構成の monorepo は、これまで「方針なし」だったものが読まれるようになる**点に注意。
-- `distill-pr-reviews` はこの階層に合わせて、過去 PR から蒸留したレビュー観点を配置先 `REVIEW.md` ごとに振り分けて提案する (root は横断ルールのみ)。
-
-### `AGENTS.md` / `.claude/CLAUDE.md` / `CLAUDE.md` を fallback として使う際の注意
-
-`AGENTS.md` / `.claude/CLAUDE.md` / `CLAUDE.md` はもともとレビュー専用ではなく、`claude /init` が生成する雛形には「テストを必ず走らせる」「lint をかける」「編集後に X を実行する」等の **アクション指示** が含まれることが多い。本 plugin (`compose-review`) は read-only レビュー専念で、これらのアクション指示は **実行しない** (レビュー観点に翻訳できる範囲のみ参照する) ように `compose-review` Step 3 で明示的に防いでいるが、念のため次のいずれかを推奨する:
-
-- レビュー方針として意図されていないアクション指示が多い場合は、リポジトリ root に **`REVIEW.md` を新規作成** してレビュー方針だけを書き、`AGENTS.md` / `.claude/CLAUDE.md` / `CLAUDE.md` は読まれないようにする (上記優先順で `REVIEW.md` が最優先)。
-- `AGENTS.md` / `.claude/CLAUDE.md` / `CLAUDE.md` 内でレビュー専用セクションを設けて他から分離する。
-
-## `post-pr-review` を他から呼ぶ場合
-
-`skills/post-pr-review` は **「レビュー本文を受け取って GitHub Review として 1 つの Review として投稿する」専用の投稿 skill** として、`run-pr-review` 経由だけでなく外部 skill / 外部ワークフロー / 人手起動からも直接呼べる設計になっている (投稿経路は `CHANNEL=gh|mcp|gh-rest` の 3 チャネル対応。後述「GitHub アクセスチャネル」参照)。「レビューを書く」フェーズと「レビューを投稿する」フェーズを分離したい場合、書く側 (別 skill / 別エージェント / 人) が下記 Payload を生成して post-pr-review に流し込めばよい。
-
-Payload (caller が渡す JSON 相当) の概要:
-
-- `body` (string, 必須): 総括コメント本文。AI 自動投稿マーカーと機械可読サマリ行は skill 側で自動 prepend するため caller は付けない。
-- `event` (literal `"COMMENT"`, 必須): `APPROVE` / `REQUEST_CHANGES` は禁止。
-- `comments` (array, 必須・空配列可): インライン指摘の配列。各要素は単一行 (`path` / `line` / `side` / `body`) または複数行範囲 (上に加えて `start_line` / `start_side`)。
-- `commit_id` (string, 任意): head commit の SHA。force-push / rebase での行ズレ防止に推奨。CI が「head SHA に対するレビューか」を review の `commit_id` で判定する運用では常に渡す。
-- `label_counts` (object, 任意): ラベル別指摘件数 (`{"must":1,"should":2,...}`)。機械可読サマリ行の件数の正典値になる。省略時は `comments[]` の先頭ラベルから skill 側が集計する。
-
-詳細なスキーマと呼び出し例は [`references/payload-schema.md`](skills/post-pr-review/references/payload-schema.md) を参照。インライン指摘本文の規約 (`[must]` / `[should]` 等の重要度ラベル) は本 skill では規定せず caller のレビュー方針に従う想定で、当 plugin 既定の体裁は `/pr-review-style-reference` を参考にできる。
-
-## 機械可読サマリ行 (CI からの機械判定)
-
-`post-pr-review` は投稿する Review の `body` に、ラベル別指摘件数の **機械可読サマリ行を必ず 1 行埋め込む** (指摘 0 件でも省略しない)。「AI レビュー済みかつブロッキング指摘なし」を CI の required status check で判定する用途を想定した **公開契約** で、正典は [`skills/post-pr-review/references/machine-readable-lines.md`](skills/post-pr-review/references/machine-readable-lines.md)。
-
-```
-<!-- AI-REVIEW-RESULT: must=0 should=1 nit=2 question=0 pre_existing=0 other=0 -->
-```
-
-- **HTML コメント**なので人間向け表示は汚さないが、REST API (`GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews`) が返す review の `body` には残るので正規表現でパースできる (例: `AI-REVIEW-RESULT:.*?must=(\d+)\s+should=(\d+)`。**係留キー `AI-REVIEW-RESULT` を必ず前置する** — 省くと body 中のプレーンな `must=0 should=0` にもマッチし、サマリ行が無い review を「レビュー済み」と誤判定する)。
-- 挿入位置は AI 自動投稿マーカーの直後 (区切り線 `---` の前) に固定。キーは 6 つを固定順で常に全出力し、値は 0 以上の整数。
-- 件数の正典は caller から渡される `label_counts`。`run-pr-review` 経路では `compose-review` が **`MAX_INLINE_COMMENTS` で省略した指摘も含めた** 件数を算出するため常に正確。`label_counts` が無い場合は `post-pr-review` が `comments[]` の先頭ラベルから集計する (省略分は数えられないため個々の件数は実際より小さくなりうる。安全側に倒れるのは **「`must=0` かつ `should=0`」という複合条件**のみで、`should` 単独では倒れない — 例えば `MAX_INLINE_COMMENTS=1` で `[must]` 1 件 + `[should]` 2 件なら結果は `must=1 should=0` になるため、`should` 単独の条件を組むと実在する should 指摘を「なし」と扱ってしまう)。
-- 標準 5 ラベル以外 / ラベル無しの指摘は `other` に合算する。ラベル体系を独自定義している caller は、`label_counts` で標準ラベルへマッピングして渡す (でなければ CI 側の合格条件に `other=0` も加える)。
-- CI が「PR の現在の head SHA に対するレビューか」を判定する場合は review の `commit_id` を head SHA と比較する。`run-pr-review` 経路では必ず付く。`post-pr-review` に Payload を直接渡す場合は `commit_id` を常に含める (無いと GitHub が投稿時点の最新 commit を採用する)。
-- caller が `EXTERNAL_REVIEW` を渡した場合、サマリ行の直後に **外部レビュー行** も 1 行埋め込まれる。こちらは「レビュー体制が健全だったか (外部レビューを併用できたか / 縮退したか)」を機械判定するための行で、`run-pr-review` 経路では常に付く。
-
-  ```
-  <!-- AI-REVIEW-EXTERNAL: skill=scan-diff-findings mode=agent verify_degraded=false finders=5/5 findings=9 omitted=0 -->
-  ```
-
-  `skill=none` / `mode=inline|partial|empty` / `verify_degraded=true` はレビュー体制の縮退シグナル (前述「外部レビューの併用」参照)。パース時は `AI-REVIEW-RESULT` と同様に係留キーを前置する。
-
-- caller が `ESCALATION` を渡した場合、外部レビュー行の直後に **エスカレーション行** も 1 行埋め込まれる。「この PR は重要な判断 (仕様 / 挙動 / 設計) を含むので第三者の確認が要る」と `compose-review` が判定したかを機械判定するための行。
-
-  ```
-  <!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->
-  ```
-
-  `escalate` は `1` / `0`、`reasons` は理由の **件数** (人間向けの理由本文はレビュー本文の `## エスカレーション` セクションに出る)。用途は **CI が該当者をレビュアーに追加するためのルーティング**で、マージをブロックするゲートではない (`event` は常に `COMMENT`)。required status check にするかは利用側の判断。
-
-  **判定基準は当 plugin 側に持たない** — `compose-review` はプロジェクト指示ファイル (root は `REVIEW.md` / `AGENTS.md` / `.claude/CLAUDE.md` / `CLAUDE.md` の優先順で最初の 1 つ、加えて変更パスの祖先の `REVIEW.md`) に **見出しタイトルが `エスカレーション基準` を含むセクション** があるときだけ判定し、そのセクション配下の記述だけを基準として扱う (各階層の基準は積み増され、それぞれの配下の変更に照らされる) (opt-in の閾値を自由文の解釈に委ねると、`CLAUDE.md` によくある「破壊的変更は相談して」の一文でこの機能を使う気のないリポジトリまで判定が走ってしまうため)。**opt-out = 見出しを置かない**。PR のレビューは base ブランチ側の基準で判定するので、PR が基準を削除・変更してもその PR の判定は緩まない。基準の変更自体を人に確認させたいときは、基準に「`REVIEW.md` の変更」のような項目を書いておく。見出しが無い利用側では判定を行わず `escalate: false` になり、`run-pr-review` 経路では **この行自体が出ない** (= 従来と同じ出力)。したがって CI が見るべきは `escalate=1` の存在だけで、行が無い状態は「エスカレーション不要」と「基準が無く判定なし」の両方を含む。**本行は常在しないため、パースは body 冒頭のマーカー行から最初の `---` までの範囲に限る** (総括本文中のフォーマット例を拾わないため)。利用側は (1) プロジェクト指示ファイルへの `## エスカレーション基準` セクションの記述、(2) この行をパースしてレビュアーを追加する workflow を自前で用意する (誰をアサインするかはプロジェクト固有なので plugin 側では行わない)。
-
-## 重要度ラベル
-
-インライン指摘は以下のいずれかのラベルで開始する (詳細は `/pr-review-style-reference`):
-
-- `[must]` 不具合・脆弱性。マージ前対応必須。
-- `[should]` 設計・保守性で強く推奨される改善。放置すると次の修正で `[must]` 化する蓋然性が高いもの。
-- `[nit]` 軽微・好み寄り。実装者が無視してよい。
-- `[question]` 質問。実装者の意図確認のみで修正要求ではない。
-- `[pre_existing]` 本 PR で導入されたものではない既存バグ。マージ判断には影響させない。
-
-## GitHub アクセスチャネル (gh / GitHub MCP / gh の REST のみ)
-
-GitHub API 操作 (PR メタ取得 / CI ログ / reviewThreads / Review 投稿 / スレッド resolve) は実行環境によって使える経路が異なるため、`run-pr-review` は実行時にチャネルを検出して選ぶ (`CHANNEL=gh|mcp|gh-rest`)。gh と GitHub MCP ツールは**対等な正規チャネル**であり、どちらか一方への決め打ちはしない。どちらも使えず gh の REST だけが通る環境では、resolve を除いて REST で進める縮退チャネル `gh-rest` を使う:
-
-| 環境 | gh (REST) | gh (GraphQL) | GitHub MCP ツール | 選ばれる `CHANNEL` |
-|---|---|---|---|---|
-| GitHub Actions (claude-code-action) | ✅ (`github_token` で動く) | ✅ | ❌ 通常無い | `gh` |
-| ローカル Claude Code | ✅ (`gh auth login` 済みなら) | ✅ (同左) | △ 接続していれば有る | `gh` (gh が使えず MCP を接続していれば `mcp`) |
-| Claude Code のクラウドセッション (web / remote) | ✅ (プロキシ経由で届く) | ❌ HTTP 403 (`GitHub GraphQL is not available from Claude Code sessions`) | △ 接続していれば有る | `mcp` (MCP が無ければ `gh-rest`) |
-
-クラウドセッションでは、gh の REST も GitHub MCP も **セッションに追加したリポジトリにしか届かない**。追加していないリポジトリの PR には gh でも MCP でも届かず、チャネル解決か後続 step のどこかで失敗するので、先にそのリポジトリをセッションに追加する。
-
-gh チャネルは REST (`gh api repos/...` / Review 投稿 / CI ログ) と GraphQL (`gh pr view` / reviewThreads の取得 / スレッドへの reply・resolve) の両方を使う。クラウドセッションのように REST だけが通る環境で gh を選ぶと、reviewThreads の取得や resolve が途中で失敗する。そのため gh を選ぶ条件は「REST と GraphQL の両方が通ること」にしている。
-
-REST だけが通り MCP も無いときは `gh-rest` を選ぶ。GraphQL を使っていた箇所は次の REST に置き換える (手順の正典は `run-pr-review` Step 2):
-
-| 用途 | `gh` (GraphQL) | `gh-rest` (REST) |
-|---|---|---|
-| PR メタ (title / body / head・base) | `gh pr view --json` | `gh api repos/{o}/{r}/pulls/{n}` |
-| 既存スレッド (重複指摘の抑制用) | `reviewThreads` | `gh api repos/{o}/{r}/pulls/{n}/comments` を `in_reply_to_id` でスレッドにまとめる |
-| CI 状態とログ | `statusCheckRollup` / `gh run view --log` | `commits/{sha}/check-runs` + `commits/{sha}/status` / `actions/jobs/{job_id}/logs` |
-| Review 投稿 | (もともと REST) | `gh` と同じ `POST .../pulls/{n}/reviews` |
-| 過去スレッドへの返信と resolve | `addPullRequestReviewThreadReply` / `resolveReviewThread` | **見送る** (REST に resolve が無い。返信だけ残すと「resolve します」と書いたスレッドが畳まれずに残るので、返信もしない) |
-
-`gh-rest` で見送るのは resolve だけで、レビューの投稿までは行い、見送ったことを `run-pr-review` の報告に明記する。MCP があれば MCP を優先する。
-
-チャネル解決手順は `run-pr-review` Step 1-2 を正典とし (gh の REST probe `gh api repos/<OWNER>/<REPO>` と GraphQL probe `gh api graphql` (repository 起点の最小クエリ) が両方とも成功すれば `gh` → そうでなければ MCP ツールの有無 → REST probe が成功し GraphQL probe が `GitHub GraphQL is not available` の 403 で失敗していれば `gh-rest` → どれにも当たらなければエラー)、`run-pr-review` が 1 回だけ解決して `post-pr-review` / `resolve-pr-threads` へ `CHANNEL` として転送する。各 skill を単独で呼ぶ場合は skill 側が `run-pr-review` Step 1-2 と同じ手順で自力解決する (手順の全文は各 skill には再掲せず正典を参照)。
-
-SKILL.md に書いた GitHub MCP のツール名 (`pull_request_read` など)・method・引数名は、GitHub 公式 MCP サーバー (github-mcp-server) の執筆時点の名前を例として書いたもの。ツールの完全な名前の接頭辞 (`mcp__<サーバーの登録名>__`) は MCP の接続のしかたで、ツール名や引数はサーバーのバージョンで変わるため、SKILL.md の手順には接頭辞を書かず、実行時にセッションのツールの schema で確かめさせている (正典は `run-pr-review` Step 1-2「MCP ツール名の扱い」)。名前が変わっても skill の修正を待たずに動き、「GitHub に書き込まない」等の禁止も名前の一覧ではなく目的で決まる。
-
-クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`GET /repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` / `POST /repos/{owner}/{repo}/pulls/{n}/ccr/comments/{comment_id}/resolve` 等) を案内する。本 plugin は `gh-rest` でもこれを使わず、resolve を見送る (resolve したいときは MCP を使う)。理由は次の 3 つ:
-
-- 公開ドキュメントが無く、エラー応答の中でしか案内されていない (Claude Code のプロキシ固有で、仕様が予告なく変わりうる)。
-- `ccr/review_threads` の返り値はスレッドごとの `resolved` / `outdated` / `path` / `line` / `comment_ids` だけで、スレッドの node ID・コメントの author・本文を含まない。`resolve-pr-threads` の判定 (`THREAD_RESOLVE_SCOPE=own` の author 判定、指摘内容と現在のコードの突き合わせ) に使うには REST でコメントを引き直して突き合わせる必要があり、resolve もコメント ID 起点の別手順になる。gh / MCP と並ぶ resolve の 3 本目の手順を、仕様の保証が無いまま抱えることになる。
-- resolve は過去の指摘を畳む後片付けで、見送ってもレビューの投稿は止まらない。見送ったことは報告に出るので、MCP を接続して `resolve-pr-threads` を単独で実行するか、人が resolve すればよい (`run-pr-review` ごと再実行すると Review が重複する)。
-
-例外は `distill-pr-reviews`: 収集ロジックが bash スクリプト (`scripts/collect-signals.sh`) にあり、bash からは MCP ツールを呼べないため **gh チャネル専用** (gh が使えない環境では実行できない)。PR 一覧 (`gh pr list`) と PR 詳細の取得が GraphQL なので、gh の REST だけが通るクラウドセッションでも実行できない。
-
-PR 差分と指示ファイルの取得 (`compose-review`) は **git だけで行い、どちらのチャネルにも依存しない**。そのため PR の所属リポジトリの checkout が必要で、差分を取れなければレビューせずにエラーで止まる。取得や集計を行うスクリプトは `skills/compose-review/scripts/` にあり、テストは `bash plugins/pr-review/skills/compose-review/scripts/test-scripts.sh` で実行できる。
-
-## レビューの委譲 (`delegate-pr-review`)
-
-開発した会話 (A) が作った PR を、実装履歴を渡さないレビュー役 (B) に `run-pr-review` でレビューさせ、投稿された Review に A が対応する。手順の正典は [`skills/delegate-pr-review/SKILL.md`](skills/delegate-pr-review/SKILL.md)。ホストごとの起動・結果取得と、[検証後の対応](skills/delegate-pr-review/references/respond-to-review.md) を分けている。
-
-### Codex
-
-履歴を渡さない subagent の起動と最終結果の取得が必要。`collaboration.spawn_agent` の場合は `fork_turns: "none"` と明示した `model` を使い、A が同じターンで結果を待つ。B には対象 PR・head SHA・依頼 ID・スキルの絶対パスと、FETCH_HEAD を共有しない専用の Git 領域を渡す。モデルは指定があればそれを使い、なければ A のモデルを明示する。
-
-B は `EXPECTED_HEAD_SHA` と `DELEGATION_ID` を指定して `run-pr-review` を実行する。同じホストでは PR ごとの共有ロックで別チャットからの重複起動を防ぐ。Review 本文の依頼マーカーで投稿を識別し、投稿後に中断しても同じ依頼の Review を再投稿しない。結果は [JSON schema](skills/delegate-pr-review/references/result.schema.json) に従い、投稿確認済み・未投稿の失敗・対象 SHA の更新・成否不明を区別する。A も GitHub で帰属と現在の SHA を検証してから対応する。
-
-Codex に `Skill` ツールが無い場合は、`SKILL.md` を読み現在コンテキストで実行する。更新時は `delegate-pr-review` の `references/` と、`EXPECTED_HEAD_SHA` / `DELEGATION_ID` に対応した同じ版の `run-pr-review`・`post-pr-review` を配置する。インストール済みの旧版に Codex 未対応の停止節がある場合は、そのエントリポイントも更新する。
-
-別チャットによる非同期運用と `codex exec` 経路は未実装。A のターン終了後の自動再開は保証せず、待機が中断した場合は agent ID と状態の保存先を報告する。詳細は [Codex 手順](skills/delegate-pr-review/references/codex-subagent.md) を参照。ロックの同時実行・所有者確認は `python3 plugins/pr-review/skills/delegate-pr-review/scripts/test-review-lock.py` で検証できる。
-
-### Claude
-
-ネスト起動が使える環境ではサブエージェント、クラウドでは別セッションに委譲する。[Claude 手順](skills/delegate-pr-review/references/claude-sessions.md) を使う。
-
-```text
-A: PR 作成 → delegate-pr-review → B を起動
-B: run-pr-review で Review を投稿 → 投稿した Review の ID を A に知らせる (最後の報告 / send_message)
-A: 指摘を検討・修正・push・スレッドに返信 (MAX_REVIEW_ROUNDS が残っていれば B に再レビューを依頼)
-   ※ A が対応するのは B が知らせた ID の Review だけ (Review の webhook や PR モニタの通知では始めない)
-A: 再レビューを依頼しないなら終える (クラウド経路では用済みの B をアーカイブする)
-```
-
-### 経路
-
-B の起動のしかたは 2 通りある。サブエージェントのネスト起動が使えるならサブエージェント経路、使えないクラウドセッションならクラウド経路を使う。経路の決め方の正典は [Claude 手順](skills/delegate-pr-review/references/claude-sessions.md) Phase 1 Step 1-1。
-
-| | サブエージェント経路 | クラウド経路 |
-|---|---|---|
-| 主に使う環境 | ネスト上限 (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`) が 2 以上 (未設定なら既定の 3) のローカル CLI / デスクトップアプリ等 | ネスト上限が 1 のクラウドセッション (Claude Code on the web) |
-| B | A のサブエージェント (Agent ツールで background 起動。専用の worktree で動く) | 別のクラウドセッション (`claude-code-remote` MCP の `create_session`) |
-| B → A の報告 | B の最後の報告の 1 行目。完了通知とともに届く | `send_message` |
-| 再レビュー・やり直しの依頼 | 依頼のたびに新しい B を起動する (B の worktree は B の終了とともに片付くため) | 同じ B に `send_message` |
-| B の異常終了の通知 | 完了通知 | `<child-session-event>` |
-| 用済みの B | 何もしない | `archive_session` でアーカイブ |
-
-サブエージェント経路を優先するのは、B の起動と A への報告が Agent ツールで完結し、セッション間のメッセージ・B のアーカイブ・B 用の環境のセットアップが要らないため。ネスト上限が 1 の環境でクラウド経路を使うのは、B の `run-pr-review` が外部レビュー (`scan-diff-findings` 等) で観点別のサブエージェントを起動するため (上の「呼び出し構成とネスト深さ」)。B が A のサブエージェントだとそれは 2 階層目になり、上限が 1 では外部レビューが同じコンテキストでの逐次自己適用に縮退する。執筆時点のクラウドセッションは、上限が 1 に設定されている。上限が 1 でクラウド経路のツールも無い環境では、縮退を承知でサブエージェント経路を使う (縮退は Review 本文に開示される)。
-
-B を専用の worktree で動かすのは、`run-pr-review` が作業ツリーを読まない (PR の head を fetch して読む) ので A と共有する必要が無く、共有すると、レビュー中も作業を続ける A と B の `git fetch` が同じ `FETCH_HEAD` を書き換え合うため。
-
-### 必要なもの
-
-- **A がメイン会話で動いていること**: A がサブエージェントだと、A がターンを終えた時点で A も終わり、B の報告で A が起こされない。
-- **どちらかの経路のツールがあること**: サブエージェント経路は Agent ツール、クラウド経路は `claude-code-remote` MCP の `get_session` / `create_session` / `send_message`。どちらも無い環境では委譲しない。B のアーカイブに使う `archive_session` が無ければ、アーカイブだけを飛ばす。`claude-code-remote` MCP は公開ドキュメントに載っていないツールなので、仕様が変わる可能性がある。
-- **B が権限確認で止まらないこと**:
-  - サブエージェント経路: A を auto モードで動かすのが確実。承認を求めるモードでも、B の権限確認が A のセッションに出る版 (執筆時点のドキュメントの記述) で、ユーザーがその場で答えられるなら委譲できる。版によっては、background のサブエージェントは事前に承認されていないツールを確認なしで拒否する (詳細と出典は [Claude 手順](skills/delegate-pr-review/references/claude-sessions.md)「前提」)。
-  - クラウド経路: A が auto モード (または bypassPermissions) で動いていること。B の permission mode は A から引き継がれる。A が操作のたびに承認を求めるモードだと、B は誰も見ていないところで承認待ちのまま止まる。
-  - どちらでも、事前許可の無いツールを拒否するモード (dontAsk 等) では、B はレビューに要るツールを使えずに失敗する。
-- **B で `run-pr-review` が使えること**: B で `run-pr-review` が見つからなかったときは、B が `[delegate-pr-review:failed]` を A に知らせる。
-  - サブエージェント経路: B は A と同じ環境で動くので、A で使えれば B でも使える。
-  - クラウド経路: B は A と同じ環境で、対象リポジトリを checkout して起動する。どのリポジトリでも使えるよう、環境のセットアップスクリプトで plugin を user scope にインストールしておく。
-
-    ```bash
-    claude plugin install pr-review --marketplace abeyuya/skills --scope user -y \
-      || echo "[setup] WARN: pr-review plugin install failed" >&2
-    ```
-
-    - セットアップスクリプトが 0 以外で終わるとセッションが起動しないため、失敗しても 0 で終わるようにしておく。
-    - セットアップスクリプトの結果は環境ごとにキャッシュされ、再実行されるのはスクリプトを変更したときかキャッシュが切れたときだけ。plugin を更新しても、すぐには反映されない。
-
-### 呼び出し方
-
-PR を作ったら呼ぶよう、全プロジェクト共通の指示に書いておく (クラウドなら、セットアップスクリプトで書き出す `~/.claude/CLAUDE.md`)。
-
-```markdown
-- PR を作成したら、確認なしで `delegate-pr-review` skill を呼び、レビューを委譲する。
-  委譲したレビュー用のサブエージェントの報告や完了通知、レビューセッションからの
-  `[delegate-pr-review:done]` / `[delegate-pr-review:failed]`、
-  またはレビューセッションについての `<child-session-event>` が届いたら、同じ skill の Phase 2 で対応する。
-```
-
-クラウド経路の B のアーカイブはユーザーに確認せずに行う (PR を作るたびに B が増えるため)。B が失敗したとき、再レビューの依頼を送れなかったとき、A が B の Review に対応できなかったときは、同じ B で再開できるようにアーカイブしない。
-
-委譲中の PR では、A と同じアカウントの AI レビュー (AI 自動投稿マーカーと `AI-REVIEW-RESULT` 行を持つ Review) とその指摘コメント (重要度ラベルで始まるもの)、同じアカウントの AI 投稿の返信 (先頭行に `[AI 自動投稿]` を含むもの) を、通常の PR 監視 (クラウドの webhook、デスクトップアプリの PR モニタ) では扱わない。B も A と同じユーザーの GitHub 認証で投稿するので、監視と委譲の両方で同じ Review に二重に対応しないようにするため。そのぶん、委譲中に同じアカウントから手動実行した AI レビューには自動では対応しない (対応させたいときは A に明示的に頼む)。委譲中に見送った webhook は再送されないので、委譲を終えたあとも自動では扱われない。委譲を終えたあとに届いた Review は、B から知らされて対応済みのものを除き、通常の PR 監視で扱う。
-
-A は、B の Review に属する指摘コメントを `gh api` (GitHub REST API) で Review の ID から取る (GitHub MCP ツールには Review ごとのコメント一覧を取る手段が無いため)。`gh api` が REST を呼べない環境では、A は B の Review に対応できない。それ以外の GitHub の読み取りとスレッドへの返信は、`run-pr-review` と同じ手順で決めたチャネル (クラウドでは GitHub MCP があれば MCP、無ければ gh-rest。ローカルでは通常 gh) で行う。A は resolve をしないので、gh-rest でも対応に要る操作はすべてできる。
-
-B のモデルと effort は、既定で `claude-opus-5-5` / `medium`。`REVIEW_MODEL` / `REVIEW_EFFORT` で変えられる。
-
-- サブエージェント経路: Agent ツールの `model` / `effort` で指定する。`model` は別名 (`opus` / `sonnet` 等) しか受け付けないので、`REVIEW_MODEL` に含まれる別名を渡す (詳細は [Claude 手順](skills/delegate-pr-review/references/claude-sessions.md)「入力」)。
-- クラウド経路: `create_session` には effort を指定する引数が無いため、B の最初のプロンプトを `/effort <REVIEW_EFFORT>` にして設定し、レビューの開始は別途 `send_message` で知らせる (詳細は [Claude 手順](skills/delegate-pr-review/references/claude-sessions.md) Phase 1 Step 2-B / Step 3)。
-
-## 利用方法 (GitHub Actions)
-
-`run-pr-review` の動作には以下の権限が必要。job の `permissions:` で明示する (Review 投稿 / 過去スレッド resolve で使用):
+### GitHub Actions
 
 ```yaml
 permissions:
-  contents: read         # PR 差分 / リポジトリ root のレビュー方針ファイル参照
-  pull-requests: write   # Review 投稿 / 過去スレッドへの reply / resolve (GraphQL)
+  contents: read         # 差分とレビュー方針ファイルの取得
+  pull-requests: write   # Review の投稿 / 過去スレッドへの返信と resolve
 ```
-
-> 本 skill 群はトップレベル PR コメント (`POST /repos/.../issues/{n}/comments` 経路) を投稿しないため `issues: write` は不要。caller が `claude-code-action` 等を経由している場合は action 側の要件で `issues: write` が要求されることがあるため、その場合のみ caller が追加する。
 
 ```yaml
 - uses: actions/checkout@v4
@@ -298,59 +63,182 @@ permissions:
       THREAD_RESOLVE_SCOPE: all
 
       run-pr-review skill を呼び、上記の入力で PR レビュー一式 (方針読み込み・レビュー作成・投稿・過去スレッド resolve) を実行してください。
-      caller プロジェクトの共通方針はリポジトリ root の REVIEW.md / AGENTS.md / .claude/CLAUDE.md / CLAUDE.md のいずれかに置けば自動で読み込まれます (この順で最初に見つかった 1 つだけ)。加えて変更ファイルの祖先ディレクトリにある REVIEW.md が読み込まれ、それぞれの配下にだけ適用されます。
     claude_args: |
       --allowedTools "Read,Write,Glob,Grep,Agent,Task,Skill,Bash(gh api:*),Bash(gh pr view:*),Bash(gh run view:*),Bash(gh repo view:*),Bash(git log:*),Bash(git blame:*),Bash(git diff:*),Bash(git -c core.quotePath=false diff:*),Bash(git fetch origin:*),Bash(git fetch https://github.com/*),Bash(git show:*),Bash(git cat-file:*),Bash(git ls-remote:*),Bash(git rev-list:*),Bash(git rev-parse:*),Bash(git symbolic-ref:*),Bash(git remote:*),Bash(grep:*),Bash(sed -E:*),Bash(date:*),Bash(mkdir:*),Bash(dirname:*),Bash(jq *),Bash(bash '/home/runner/.claude/plugins/*),Bash(bash "/home/runner/.claude/plugins/*)"
 ```
 
-> checkout は必須。無いと差分を取れずエラーで止まる。`fetch-depth: 0` も付ける (既定の `fetch-depth: 1` では共通祖先がローカルに無いことがあり、その回は履歴の取り直しに時間がかかる)。レビューのたびに `git fetch` で head / base を取るので、private リポジトリでは git の認証情報も必要 (`actions/checkout` の `persist-credentials` は既定の `true` のままにする)。
+- **checkout は必須**。無いと差分を取れずエラーで止まる。`fetch-depth: 0` も付ける (浅い clone では共通祖先が無いことがあり、履歴の取り直しに時間がかかる)。
+- レビューのたびに `git fetch` するので、private リポジトリでは git の認証情報も要る。`actions/checkout` の `persist-credentials` は既定の `true` のままにする。
+- **`Bash(bash '/home/runner/.claude/plugins/*)` と二重引用符の版**は、同梱スクリプトの実行に使う。許可規則は引用符も含めて文字列で照合されるので両方を並べる。パスは GitHub ホストランナーのもので、`HOME` が違う self-hosted ランナーでは書き換える。`Bash(bash:*)` は任意のコマンドを許すことになるので使わない。
+- **`Bash(sed -E:*)`** は remote URL と ref 名の抽出に使う。`sed` は書き込みやコマンド実行もでき、前方一致では引数まで制限できない。外したいときは `OWNER` / `REPO` を prompt で明示する (差分は `origin` ではなく `https://github.com/...` から取るようになる)。
+- PR 本体へのコメントは投稿しないので `issues: write` は要らない (`claude-code-action` 側の要件で求められることはある)。
 
-> `Bash(sed -E:*)` は skill が remote URL / ref 名の抽出に使う読み取り専用の置換 (`sed -E 's#...#...#'`) のためのもの。skill は sed の `e` / `w` コマンド、`s///e` / `s///w` フラグ、`-i` を使わない。前方一致なので `-E` 以降の引数までは許可設定で制限できない点に注意し、より厳しくしたい場合は sed の許可を外して `OWNER` / `REPO` / `BASE_BRANCH` を caller から明示的に渡す運用にする (抽出が不要になる)。
+### Claude Code のクラウドセッション
 
-> `Bash(bash '/home/runner/.claude/plugins/*)` / `Bash(bash "/home/runner/.claude/plugins/*)` は、skill が同梱スクリプト (`compose-review` / `post-pr-review` の `scripts/*.sh`) をインストール先の絶対パスで `bash '<パス>' KEY=VALUE ...` の形で呼ぶためのもの。許可規則はコマンドの文字列そのままで照合され、クォートも一致させる必要があるので、単一引用符と二重引用符の両方を並べている。`/home/runner/.claude/plugins/` は GitHub ホストランナー (`HOME=/home/runner`) で plugin が入る場所なので、self-hosted ランナー等で `HOME` が違う場合はそこを書き換える。`Bash(bash:*)` のように `bash` 全体を許可すると `bash -c '...'` で任意のコマンドを実行できてしまうので、インストール先に限定している。値を `MODE=pr bash ...` のような先頭の環境変数代入で渡すと許可規則に一致しないため、skill は値を引数で渡す。`Bash(jq *)` は、skill がスクリプトの出力 JSON を読む・組み立てるために使う (jq はコマンドを実行できない)。
-
-> 上記 `--allowedTools` は GitHub Actions (= gh チャネル) 用。gh の GraphQL が使えず GitHub MCP ツールも無い環境では `CHANNEL=gh-rest` が選ばれ、`gh api` (REST) だけを使う (上の `Bash(gh api:*)` で足りる)。gh の GraphQL が使えず GitHub MCP ツールが使える環境 (Claude Code のクラウドセッション等) では `CHANNEL=mcp` が選ばれ、PR の一覧と読み取り・CI ログの取得・Review の投稿・スレッドへの返信と resolve に GitHub MCP のツールが代わりに使われる (詳細は「GitHub アクセスチャネル」)。執筆時点の github-mcp-server での名前は `pull_request_read` / `list_pull_requests` / `get_job_logs` / `pull_request_review_write` / `add_comment_to_pending_review` / `add_reply_to_pull_request_comment` / `resolve_review_thread` で、許可設定には接頭辞を付けた完全な名前 (サーバーを `github` の名前で登録していれば `mcp__github__pull_request_read` 等) を書く。この一覧は許可設定の目安であり、名前は MCP サーバーの登録名とバージョンで変わるので、実際の名前は利用環境のツール一覧で確かめる。
-
-## 利用方法 (ローカル Claude Code)
-
-```bash
-/plugin marketplace add abeyuya/skills
-/plugin install pr-review@abeyuya-skills
-```
-
-## 利用方法 (apm 経由)
-
-[apm (Agent Package Manager)](https://github.com/microsoft/apm) は Claude Code 形式の `marketplace.json` / `plugin.json` をネイティブに解釈するため、本リポジトリの配布物 (`.claude-plugin/marketplace.json` と `plugins/pr-review/`) を **そのまま** 依存として扱える。配布ファイルの二重管理は不要。
+plugin を environment のセットアップスクリプトで user scope に入れておくと、どのリポジトリのセッションでも使える。
 
 ```bash
-# marketplace 経由 (recommended)
-apm marketplace add abeyuya/skills
-apm install pr-review@abeyuya-skills
-
-# または subdirectory を直接指定する primitive form
-apm install abeyuya/skills/plugins/pr-review
+claude plugin install pr-review --marketplace abeyuya/skills --scope user -y \
+  || echo "[setup] WARN: pr-review plugin install failed" >&2
 ```
 
-`apm install` 後、`pr-review` plugin の skill / command は consumer 側の `.claude/skills/` および `.claude/commands/` に展開される (ローカル Claude Code 経由で `/plugin install` した場合と同じファイルがインストールされる)。
+- 0 以外で終わるとセッションが起動しないので、失敗しても 0 で終わるようにしておく。
+- 結果は環境ごとにキャッシュされ、再実行されるのはスクリプトを変えたときかキャッシュが切れたときだけ。plugin を更新しても、すぐには反映されない。
 
-## 開発時 (このリポジトリ自身で plugin を編集しながら使う)
+### Codex
 
-`/plugin install` 経由だと `~/.claude/plugins/cache/` にコピーされた版が使われ、
-ローカルの未コミット変更が反映されない。編集中の内容をそのまま動かすには
-`--plugin-dir` でディスクを直接読ませる:
+`skills/` と `commands/` を、まとめて同じ版で配置する (skill どうしが、入力の契約と同梱スクリプトで依存し合うため。`commands/` のスタイルガイドも `compose-review` が読む)。`Skill` ツールが無い環境では、`SKILL.md` を読んで現在のコンテキストで実行する。
+
+## GitHub へのアクセス
+
+`run-pr-review` が使える経路を実行時に選ぶ (手順の正典は [`run-pr-review`](skills/run-pr-review/SKILL.md) Step 1-2)。差分と指示ファイルは、どの経路でも git で取る。
+
+| 経路 (`CHANNEL`) | 主な環境 | 制限 |
+|---|---|---|
+| `gh` | GitHub Actions、`gh auth login` 済みのローカル | なし |
+| `mcp` | GitHub MCP を接続したクラウドセッション | なし |
+| `gh-rest` | MCP の無いクラウドセッション (gh の GraphQL が遮断される) | 過去スレッドの resolve を見送り、その旨を報告する |
+
+- クラウドセッションでは、gh も MCP も **セッションに追加したリポジトリにしか届かない**。対象のリポジトリを先に追加する。
+- `mcp` で許可設定を書くときは、接頭辞を付けた完全なツール名を並べる (例: `mcp__github__pull_request_read`)。使う操作は、PR の一覧と読み取り・CI ログの取得・Review の投稿 (pending review の作成と submit、コメントの追加)・スレッドへの返信と resolve。名前はサーバーの登録名と版で変わるので、ツール一覧で確かめる。
+- `distill-pr-reviews` は `gh` 専用で、クラウドセッションでは動かない。
+
+## 設定
+
+### 入力
+
+すべて省略可。prompt に `KEY: 値` か `KEY=値` で書く。
+
+| 入力 | skill | 既定 | 意味 |
+|---|---|---|---|
+| `OWNER` / `REPO` / `PR_NUMBER` | `run-pr-review` | origin と現在のブランチから決める | 対象 PR |
+| `MAX_INLINE_COMMENTS` | `run-pr-review` / `run-local-review` | `unlimited` | インライン指摘の上限。超えた分は件数だけ総括に載る |
+| `THREAD_RESOLVE_SCOPE` | `run-pr-review` | `all` | resolve の範囲。`all` / `own` (自分のスレッドだけ。Bot 以外で投稿するなら `SELF_LOGIN` に自分の login も渡す) / `none` |
+| `BASE_BRANCH` | `run-local-review` | default branch | 比較対象。fetch はしないので、最新と比べるなら `origin/main` のように書く |
+| `OUTPUT_PATH` | `run-local-review` | `/tmp/run-local-review/` 配下 | markdown の出力先 |
+
+`delegate-pr-review` の入力は「[レビューの委譲](#レビューの委譲)」、`distill-pr-reviews` の入力は [SKILL.md](skills/distill-pr-reviews/SKILL.md) を参照。
+
+### レビュー方針のファイル
+
+リポジトリ root の次のファイルのうち、**最初に見つかった 1 つ** を読む。
+
+1. `REVIEW.md` (レビュー専用。推奨)
+2. `AGENTS.md`
+3. `.claude/CLAUDE.md`
+4. `CLAUDE.md`
+
+`AGENTS.md` / `CLAUDE.md` にある「テストを走らせる」等の作業指示は実行せず、観点に読み替えられる範囲だけを使う。作業指示が多いリポジトリでは、`REVIEW.md` を作って方針だけを書く。
+
+**ディレクトリ別の方針**: 変更ファイルの祖先ディレクトリにある `REVIEW.md` も、root → 親 → 子の順に読む。root に候補が無くても読む。
+
+```text
+REVIEW.md                       # 全体
+apps/web/REVIEW.md              # apps/web/ 配下だけ
+apps/web/src/auth/REVIEW.md     # さらに認証まわりだけ
+```
+
+- 方針は、置いたディレクトリの配下にだけ効く。親の方針は引き継がれ、矛盾する点だけ子が優先される。書式や言語は root に従う。
+- 配下の `AGENTS.md` / `CLAUDE.md` と、`node_modules/` / `vendor/` 配下は読まない。
+- 祖先の `REVIEW.md` は 10 個程度までが目安。読まなかったものは総括の `## レビュー観点` に載る。
+
+**PR のレビューでは base ブランチ側の内容を読む**。PR が方針を変えても、効くのはマージ後の PR から。レビュー対象の作成者が、同じ PR で方針を緩めることを防ぐため。書き換えた方針を試すときは、作業ツリーを読む `run-local-review` を使う。
+
+### エスカレーション
+
+方針のファイルに、タイトルに `エスカレーション基準` を含む見出しを置くと、その下の基準に当てはまる PR を「人の確認が要る」と判定する。理由は総括の `## エスカレーション` に、判定は下の機械可読行に出る。見出しが無ければ判定しない。
+
+- 基準は祖先の `REVIEW.md` にも置ける。root の基準に積み増され、そのディレクトリの配下に照らされる。
+- 判定も base 側の基準で行う。基準の変更そのものを人に確認させたいときは、基準に「`REVIEW.md` の変更」のような項目を書いておく。
+- マージは止めない。該当者をレビュアーに足す workflow は、利用側で用意する。
+
+### CI からの機械判定
+
+Review の本文には、次の行が HTML コメントで入る。書式・パースの規則・合格条件の例は [`machine-readable-lines.md`](skills/post-pr-review/references/machine-readable-lines.md) (後方互換を守る公開契約)。
+
+```
+<!-- AI-REVIEW-RESULT: must=0 should=1 nit=2 question=0 pre_existing=0 other=0 -->
+<!-- AI-REVIEW-EXTERNAL: skill=scan-diff-findings mode=agent verify_degraded=false finders=5/5 findings=9 omitted=0 -->
+<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->
+```
+
+| 行 | 出る条件 | 用途 |
+|---|---|---|
+| `AI-REVIEW-RESULT` | 常に | ラベル別の指摘件数。required status check に使える |
+| `AI-REVIEW-EXTERNAL` | `run-pr-review` では常に | 外部レビュー (下記) が縮退していないか |
+| `AI-REVIEW-ESCALATE` | `run-pr-review` では、エスカレーションが要ると判定した回だけ | レビュアーの追加。行の有無ではなく `escalate=1` で判断する |
+
+件数だけでなく、Review の `commit_id` が PR の現在の head と一致するかも確かめる。
+
+### 外部レビューとサブエージェント
+
+`compose-review` は、自分のレビューに `scan-diff-findings` の指摘を合わせる。`scan-diff-findings` は観点ごとにサブエージェントを起動するので、Agent ツールが要る。使えない環境 (ネスト上限 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` に達している場合を含む) では同じコンテキストでの確認に縮退し、総括と `AI-REVIEW-EXTERNAL` 行で開示する。
+
+組み込みの `code-review` は併用しない (縮退したかを判定できないため)。その視点も欲しいときは、PR を作る前に単独で実行する。
+
+## レビューの委譲
+
+`delegate-pr-review` は、PR を実装した会話 (A) から、実装履歴を渡さないレビュー役 (B) を起動する。B が `run-pr-review` で投稿し、A がその指摘に修正と返信で対応する。スレッドの resolve は A では行わない。
+
+| ホスト | B | A の待ち方 |
+|---|---|---|
+| Claude Code (ネスト上限が 2 以上) | A のサブエージェント | ターンを終え、完了通知で再開する |
+| Claude Code のクラウドセッション (ネスト上限が 1) | 別のクラウドセッション | ターンを終え、B からのメッセージで再開する |
+| Codex | 履歴を渡さない subagent | 同じターンで待つ |
+
+| 入力 | 既定 | 意味 |
+|---|---|---|
+| `MAX_REVIEW_ROUNDS` | `1` | 自動レビューの回数。2 以上なら、修正を push した後に再レビューする |
+| `REVIEW_MODEL` | `opus` (Codex は A のモデル) | B のモデル |
+| `REVIEW_EFFORT` | `medium` | B の effort |
+| `REVIEW_OPTIONS` | なし | B の `run-pr-review` への追加入力 |
+
+必要なもの:
+
+- A がメイン会話で動いていること。
+- A で `gh api` が GitHub の REST API を呼べること。
+- B が権限確認で止まらないこと。クラウドでは A を auto モードで動かす (B に引き継がれる)。サブエージェントでも auto が確実。
+- B で `run-pr-review` が使えること。クラウドでは「[Claude Code のクラウドセッション](#claude-code-のクラウドセッション)」のとおり入れておく。
+
+PR を作るたびに委譲するなら、全プロジェクト共通の指示 (`~/.claude/CLAUDE.md` 等) に書いておく。
+
+```markdown
+- PR を作成したら、確認なしで `delegate-pr-review` skill を呼び、レビューを委譲する。
+  委譲したレビュー用のサブエージェントの報告や完了通知、レビューセッションからの
+  `[delegate-pr-review:done]` / `[delegate-pr-review:failed]`、
+  またはレビューセッションについての `<child-session-event>` が届いたら、同じ skill の Phase 2 で対応する。
+- 委譲した PR のイベント通知には、委譲を終えた後も、対応する前に同じ skill の
+  「PR のイベント通知の扱い」を読んで従う。
+```
+
+2 つめは二重対応を防ぐためのもの。B の Review も、A が受け取る PR のイベント通知に含まれる。
+
+## 開発
+
+編集中の内容をそのまま動かすには、`--plugin-dir` でディスクから読ませる。`/plugin install` した版はキャッシュにコピーされたもので、ローカルの変更が反映されない。同名の plugin が入っていても `--plugin-dir` が優先される。
 
 ```bash
 claude --plugin-dir plugins/pr-review
 ```
 
-セッション中に `SKILL.md` や `commands/*.md` を編集したら `/reload-plugins` で再読込できる。
+セッション中に編集したら `/reload-plugins` で読み直す。別のブランチで足した skill が `Unknown skill: <name>` になるのも、`--plugin-dir` で起動し直せば直る。
 
-### 別ブランチで新規 skill を追加した PR を試す場合 (`Unknown skill: <name>` エラー対処)
+呼び出しの構成は次のとおり。`run-pr-review` と `run-local-review` は `compose-review` を同じコンテキストで呼び、サブエージェントは末端でだけ使う。
 
-ローカルでブランチをチェックアウトしても Claude Code は **自動的に plugin install を更新しない**。`/plugin install` 済みの main 版に compose-review が無ければ、本ブランチをチェックアウトしても `Skill ツール (skill: "compose-review")` 呼び出し (`run-pr-review` / `run-local-review` のいずれの現在コンテキスト直接呼び出しも) が `Unknown skill: compose-review` で失敗する。対処:
+```text
+run-pr-review / run-local-review
+├─ compose-review
+│  └─ scan-diff-findings
+│     └─ finder / verifier    Agent ツール (+1 階層)
+├─ post-pr-review             run-pr-review だけ
+└─ resolve-pr-threads         run-pr-review だけ
+```
 
-1. **推奨**: `claude --plugin-dir plugins/pr-review` で起動する。`--plugin-dir` 指定は同名の install 済み plugin より優先され、本ブランチの未コミット内容も含めてその場で読み込まれる。
-2. **代替**: `/plugin marketplace add abeyuya/skills && /plugin install pr-review@abeyuya-skills` を再実行する (marketplace の HEAD コミットを再 fetch して install を更新)。
-3. **緊急 workaround**: orchestrator (`/run-pr-review` / `/run-local-review`) を手動で停止し、`compose-review/SKILL.md` を `Read` で直接読んで手順を実行する (skill 経由ではなくなるので戻り値の構造化は崩れる)。
+スクリプトのテスト:
 
-これは plugin marketplace 仕様であり本 plugin のバグではない。PR merge 後 marketplace の HEAD が更新されれば通常の `/plugin install` で同梱される。
+```bash
+bash plugins/pr-review/skills/compose-review/scripts/test-scripts.sh
+bash plugins/pr-review/skills/post-pr-review/scripts/test-build-review-payload.sh
+bash plugins/pr-review/skills/delegate-pr-review/scripts/test-find-review.sh
+python3 plugins/pr-review/skills/delegate-pr-review/scripts/test-review-lock.py
+```

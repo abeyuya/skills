@@ -14,7 +14,7 @@ description: 'PR レビュー結果を1つの Review として GitHub に投稿�
 - Review を介さずに、コメントをその場で 1 件ずつ公開するツールは **使わない** (`gh pr comment`、PR / Issue へのコメント投稿ツール、PR に単独のインラインコメントを付けるツール。執筆時点の名前の例: GitHub MCP の `add_issue_comment`、claude-code-action の `create_inline_comment`。名前が変わっても同じ目的のツールは使わない)。手順 2-b で pending review にコメントを足すツールは、submit した Review の一部になるのでこれに当たらない。
 - `event` は **常に `COMMENT`**。`APPROVE` / `REQUEST_CHANGES` は使わない (Bot がマージブロックや承認権を持つことを避けるため)。
 - 総括 `body` の先頭の **AI 自動投稿マーカーと機械可読行は手順 1 のスクリプトが付ける**。caller もモデルも書かず、件数も数えない (結果が入力だけで決まる処理なので、手作業にすると数え間違いがそのまま CI の判定を誤らせる)。フォーマットと集計ルールの正典は [`references/machine-readable-lines.md`](references/machine-readable-lines.md) (CI がパースする公開契約)。
-- インラインコメント (`comments[].body`) には個別マーカーを付けない (Review 本文側のマーカーで帰属は十分なため)。
+- インラインコメント (`comments[].body`) には AI 自動投稿マーカーを付けない (Review 本文側で帰属は十分なため)。スクリプトが末尾に付けた `<!-- delegate-pr-review:... -->` は、消さずにそのまま投稿する。
 
 ## 入力
 
@@ -23,7 +23,7 @@ description: 'PR レビュー結果を1つの Review として GitHub に投稿�
 - レビュー本文。次のどちらか:
   - **`HANDOFF_PATH`** (`run-pr-review` 経由): `compose-review` が PR モードで書き出した完成 JSON の絶対パス。中身を読み上げたり書き写したりせず、手順 1 のスクリプトにパスのまま渡す。併せて次を受け取る:
     - `COMMIT_ID`: 投稿先の head SHA。JSON の `commit_id` と違えばスクリプトが投稿を止める。
-    - `DELEGATION_ID` (任意): 委譲依頼の UUID。スクリプトが `body` の末尾に識別マーカーを 1 行付ける。
+    - `DELEGATION_ID` (任意): 委譲依頼の UUID。スクリプトが `body` と各指摘の末尾に識別マーカーを 1 行付ける。
   - **Payload** (人手 / 外部システムから直接): スキーマと例は [`references/payload-schema.md`](references/payload-schema.md)。この経路のときだけ読む。
 
 ## 手順
