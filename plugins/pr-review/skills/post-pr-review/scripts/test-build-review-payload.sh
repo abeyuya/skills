@@ -235,6 +235,9 @@ if [ "$(dirname "$(printf '%s\n' "$report" | jq -r .payload_path)")" != "$tmp_di
 run_handoff "HANDOFF escalate=true + DELEGATION_ID" '.escalation = {escalate: true, reasons: ["a\nb", "c"]}' COMMIT_ID="$SHA" DELEGATION_ID="$UUID"
 eq "機械可読行" "$LINES" "$(printf '%s\n%s\n%s' "$RESULT_LINE" "$EXTERNAL_LINE" '<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->')"
 eq "マーカーは末尾の独立した 1 行" '.body | split("\n") | "\(.[-2])|\(.[-1])"' "|<!-- delegate-pr-review:request=$UUID -->"
+eq "指摘の末尾にも同じマーカーを付ける" '[.comments[].body | split("\n") | .[-1]] | unique | join(",")' "<!-- delegate-pr-review:request=$UUID -->"
+run_handoff "HANDOFF body の無い指摘にマーカーだけの body を作らない" '.comments += [{path: "a", line: 1, side: "RIGHT"}]' DELEGATION_ID="$UUID"
+eq "body の無い指摘はそのまま" '.comments[-1] | has("body")' "false"
 
 run_handoff "HANDOFF error が null なら正常" '.error = null' COMMIT_ID="$SHA"
 eq "commit_id" '.commit_id' "$SHA"

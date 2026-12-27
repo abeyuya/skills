@@ -10,14 +10,20 @@ GitHub の読み書きは `gh api` (REST) だけで行う。GraphQL が使えな
 bash '<この skill のディレクトリ>/scripts/find-review.sh' OWNER=<OWNER> REPO=<REPO> PR_NUMBER=<PR_NUMBER> REQUEST_ID=<REQUEST_ID>
 ```
 
-出力の `status` が `found` なら Step 2 に進む。それ以外と、スクリプトが 0 以外で終わった回は、対応せずに経路の「失敗したとき」に従う。
+`status` が `found` なら Step 2 に進む。それ以外と、スクリプトが 0 以外で終わった回は、対応せずに呼び出し元の手順に戻る。
+
+| `status` | 意味 |
+|---|---|
+| `found` | 依頼の Review が 1 件に決まった |
+| `not_found` | まだ投稿されていない |
+| `conflict` | マーカーを持つ Review はあるが、複数ある、または投稿者か state が違う。やり直しても増えるだけなので、`reason` を報告してユーザーに任せる |
 
 ### Step 2. 指摘を読む
 
-対象は `findings[]` のうち `replied` が偽のもの。中断した対応を再開するときも、Step 1 からやり直せば残りだけが対象になる。
+対象は `findings[]`。A がまだ返信していない指摘だけが載るので、中断した対応を再開するときも Step 1 からやり直せばよい (返信済みの件数は `replied`)。
 
 - `review.head_moved` が真 (B のレビュー中に push した等) なら、指摘の行番号がずれている前提で現在のコードを読む。
-- 次は最後の報告に含める: `escalate` が真 (人のレビューが必要と判定された。目立つように伝える) / `external.degraded` が真 (B の外部レビューが縮退した) / `missing_inline` が 1 以上 (件数の上限で省略され、GitHub 上に内容が無い指摘がある)。
+- 次は最後の報告に含める: `escalate` が真 (人のレビューが必要と判定された。目立つように伝える) / `external_degraded` が真 (B の外部レビューが縮退したか、縮退していないと確かめられない) / `missing_inline` が 1 以上 (件数の上限で省略され、GitHub 上に内容が無い指摘がある)。
 
 ### Step 3. 指摘ごとに対応を決める
 
@@ -49,12 +55,13 @@ gh api -X POST repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/comments/<findings[].id>/r
 - 修正したもの: 修正した commit の SHA と、どう直したかを書く。
 - 修正しないもの: 理由を書く。
 - 先頭行で `[AI 自動投稿]` と明示する。ユーザーの指示 (CLAUDE.md 等) に返信の書式があればそれに従う。
-- 本文に `<!-- delegate-pr-review:reply -->` を独立した行で入れる。Step 1 のスクリプトが `replied` を決めるのに使う (B の `resolve-pr-threads` の返信も同じアカウントの AI 投稿なので、それだけでは区別できない)。
+- 本文に `<!-- delegate-pr-review:reply -->` を独立した行で入れる。Step 1 のスクリプトが返信済みの指摘を除くのに使う (B の `resolve-pr-threads` の返信も同じアカウントの AI 投稿なので、それだけでは区別できない)。
 
 A はスレッドを resolve しない。修正が指摘どおりかの確認は、再レビュー時に B の `resolve-pr-threads` が行うか、人が行う。A が自分の修正を自分で resolve すると、委譲で避けたかった「実装した側だけの判断」で指摘が閉じてしまう。
 
 ## 最後の報告
 
+- Review の URL (`review.url`)
 - 修正した指摘 (commit SHA) / 返信だけにした指摘とその理由 / ユーザーの判断待ちの指摘
 - 返信に失敗した指摘 (次のラウンドの対象は新しい Review の指摘だけなので、ここで伝えないと残ったままになる)
 - 修正したが未 resolve のスレッドの件数。会話の resolve を必須にしているリポジトリでは、人が resolve するか再レビューを依頼するまでマージできない (B が gh の REST しか使えない環境では、再レビューでも resolve は見送られる)

@@ -27,7 +27,6 @@ A: 知らせを受けて Phase 2 → マーカーで Review を特定 → 検討
 
 - **A がメイン会話で動いていること**。A がサブエージェントだと、A のターンの終わりで A 自身も終わり、B の知らせで起こされない。
 - **どちらかの経路のツールがあること**。サブエージェント経路は Agent ツール (旧名 Task)、クラウド経路は `claude-code-remote` MCP の `get_session` / `create_session` / `send_message` (`archive_session` は無くてもよい)。ツール名の接頭辞や遅延ロードの扱いは `run-pr-review` Step 1-2「MCP ツール名の扱い」に従う。末尾が同じ別サーバーのツール (例: メールの `send_message`) と取り違えない。
-- **A で `gh api` が GitHub の REST API を呼べること**。Review の特定と返信に使う。
 - **B で `run-pr-review` が使えること**。サブエージェント経路の B は A と同じ環境で動く。クラウド経路の B は A と同じ environment で起動し、対象リポジトリを checkout するので、どのリポジトリでも使えるよう environment のセットアップスクリプトで plugin を入れておく (plugin README「Claude Code のクラウドセッション」)。
 - **B が権限確認で止まらないこと**。事前許可の無いツールを拒否するモード (dontAsk 等) では、B は `run-pr-review` に要る Bash / Write を使えずに失敗する。
   - クラウド経路: A が auto (または bypassPermissions) で動いていること。B の permission mode は A から引き継がれる。承認を求めるモードだと、B は誰も見ていないところで承認待ちのまま止まり、A に何も届かない。
@@ -37,7 +36,8 @@ A: 知らせを受けて Phase 2 → マーカーで Review を特定 → 検討
 
 PR ごとに次を会話に記録し、ターンをまたいで使う。複数の PR を委譲することもあるので、必ず PR URL と組にして残す。
 
-- `PR` / `ROUTE` / `MAX_REVIEW_ROUNDS` / `REVIEW_OPTIONS`
+- `PR` / `ROUTE` と、呼び出し時の `MAX_REVIEW_ROUNDS` / `REVIEW_MODEL` / `REVIEW_EFFORT` / `REVIEW_OPTIONS`
+- `A_SESSION_ID`: A のセッション ID (クラウド経路だけ)
 - `ROUND`: 依頼中のレビューの回数 (1 始まり)
 - `REQUEST_ID`: そのラウンドの依頼の UUID ([SKILL.md](../SKILL.md)「依頼と Review の対応付け」)
 - `B_ID`: 最後に起動した B
@@ -63,15 +63,11 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
    - Agent ツールがある → `ROUTE=subagent`。B の外部レビューが縮退することを Step 3 の報告で伝える
    - どれにも当たらない → 停止する
 3. クラウド経路では、自セッションを `get_session` (`session_id` を省略) で引く。`session_context.permission_mode` が `auto` か `bypassPermissions` でなければ停止する。自セッションの ID を `A_SESSION_ID` とする。
-4. `OWNER` / `REPO` / `PR_NUMBER` を確定する。`gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER> --jq .html_url` と `gh api user --jq .login` のどちらかが失敗したら停止する (B がレビューを終えても、A が対応できないため)。
-5. この会話に同じ PR の状態があれば、`STATUS` に従う (記録した `ROUTE` を使い、2 の結果より優先する)。
-
-   | `STATUS` | すること |
-   |---|---|
-   | `waiting` | クラウド経路は `get_session` で B を 1 回引き、`status_bucket` が `working` を含むならレビュー中と伝えて終える。含まなければ、知らせずに止まっているので Phase 2 Step 1 を行う。サブエージェント経路は A から確かめられないので、レビュー中のはずと伝えて終える。ユーザーが B は止まっていると明言したときだけ Phase 2 Step 1 を行う |
-   | `responding` | Phase 2 Step 1 からやり直す (返信していない指摘だけが対象になる) |
-   | `failed` | Phase 2 Step 1 で投稿済みの Review を探し直す。`not_found` のときだけ、報告して終える代わりに、同じ `ROUND` と `REQUEST_ID` で下の Step 2 に進む。クラウド経路では先に前の B をアーカイブする (遅れて投稿させないため) |
-   | `completed` | `ROUND` を 1 増やし、新しい `REQUEST_ID` で Step 2 に進む。ユーザーが明示的に呼び直したので、`MAX_REVIEW_ROUNDS` では止めない |
+4. `OWNER` / `REPO` / `PR_NUMBER` を確定し、[SKILL.md](../SKILL.md)「依頼と Review の対応付け」の起動前の確認を行う。
+5. この会話に同じ PR の状態があれば、次のとおり扱う (記録した `ROUTE` を使い、2 の結果より優先する)。
+   - `STATUS=completed` → `ROUND` を 1 増やし、新しい `REQUEST_ID` で Step 2 に進む。ユーザーが明示的に呼び直したので、`MAX_REVIEW_ROUNDS` では止めない。
+   - それ以外で B がまだ動いている → レビュー中と伝えて終える。クラウド経路では `get_session` で B を 1 回引き、`status_bucket` が `working` を含むとき。サブエージェント経路では A から確かめられないので、`waiting` なら動いているとみなす (ユーザーが止まっていると明言したときを除く)。
+   - それ以外 → Phase 2 Step 1 を行う (対応の途中なら残りから再開する)。`not_found` のときだけ、報告して終える代わりに、同じ `ROUND` と `REQUEST_ID` で下の Step 2 に進む。クラウド経路では先に前の B をアーカイブする (遅れて投稿させないため)。
 
    状態が無く、クラウド経路なら、Step 2 で付ける title のアーカイブされていないセッションを `list_sessions` で探す (PR の作成時刻より新しいものを `after_id` でページングする)。あれば別の会話が起動した B なので、起動せずにユーザーに確認する。
 
@@ -160,7 +156,7 @@ PR の webhook やアプリの PR モニタの通知では始めない。[SKILL.
 それ以外は `STATUS=failed` にし、次を報告して終える。B はアーカイブしない (原因を調べるのに B の会話が要るため)。
 
 - 届いた内容 (`reason`、通知の内容) と、`find-review.sh` の `reason` かエラー
-- `done` が届いたのに `not_found` なら、B の `run-pr-review` が `DELEGATION_ID` に対応していない古い版の可能性がある。B が知らせた ID の Review の URL を添え、対応するかをユーザーに確認する
+- `done` が届いたのに `not_found` なら、B の `run-pr-review` が `DELEGATION_ID` を扱えない古い版の可能性がある。B が知らせた ID の Review の URL を添え、対応するかをユーザーに確認する
 - 一時的な理由なら再開の提案。再開の指示を受けたら Phase 1 Step 1 から行う。再開しても同じ結果になる理由 (plugin が見つからない等) なら、原因と直し方
 
 ### Step 2. 指摘に対応する

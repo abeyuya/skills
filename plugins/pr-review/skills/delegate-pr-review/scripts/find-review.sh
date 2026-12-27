@@ -8,16 +8,19 @@
 # 投稿した (state=COMMENTED) Review。時刻・ID の大小・投稿者だけからは推測しない。
 #
 # 出力 (stdout, JSON):
-#   status    : "found" | "not_found" | "ambiguous" (当てはまる Review が 2 件以上)
-#   reason    : found 以外の理由 (found なら null)
-#   review    : {id, url, commit_id, head_sha, head_moved, body}。head_moved は PR の現 head が commit_id と違うか
-#   counts    : AI-REVIEW-RESULT 行のラベル別件数 (行が無ければ null)
-#   escalate  : AI-REVIEW-ESCALATE 行が escalate=1 か
-#   external  : AI-REVIEW-EXTERNAL 行の {skill, mode, verify_degraded, degraded} (行が無ければ null)
-#   findings[]: その Review の指摘 {id, url, path, line, outdated, body, replied}。id はスレッドの先頭コメントの ID、
-#               replied は自分の返信 (`<!-- delegate-pr-review:reply -->` を含む) が既にあるか
-#   missing_inline : counts の合計のうち findings に無い件数 (件数の上限で省略された指摘)
-#   review 以下は found のときだけ付く。
+#   status : "found"     = 当てはまる Review が 1 件
+#            "not_found" = マーカーを持つ Review が無い
+#            "conflict"  = マーカーを持つ Review はあるが 1 件に決まらない (複数ある / 投稿者か state が違う)
+#   reason : conflict の内訳 (それ以外は null)
+#   以下は found のときだけ付く。
+#   review            : {id, url, commit_id, head_moved}。head_moved は PR の現 head が commit_id と違うか
+#   escalate          : AI-REVIEW-ESCALATE 行が escalate=1 か
+#   external_degraded : AI-REVIEW-EXTERNAL 行から、縮退していないと確かめられなければ true (行が無い / 未知の mode を含む)
+#   findings[]        : まだ返信していない指摘 {id, path, line, body}。id はスレッドの先頭コメントの ID
+#   replied           : 返信済み (`<!-- delegate-pr-review:reply -->` を含む自分の返信がある) の指摘の件数
+#   missing_inline    : AI-REVIEW-RESULT 行の件数のうち、GitHub 上に無い指摘の件数 (件数の上限で省略された分)
+#
+# 機械可読行の書式と縮退の条件の正典: post-pr-review の references/machine-readable-lines.md
 #
 # exit: 0 = 判定できた (status を見る) / 2 = 引数エラー / 1 = GitHub API などの失敗 (stdout には何も出さない)
 #
@@ -71,52 +74,50 @@ get_all() {
 }
 
 get user "$WORK_DIR/user"
-get "$PR_API" "$WORK_DIR/pr"
 get_all "$PR_API/reviews" "$WORK_DIR/reviews"
-get_all "$PR_API/comments" "$WORK_DIR/comments"
 
 jq -n \
   --arg marker "<!-- delegate-pr-review:request=$REQUEST_ID -->" \
-  --arg reply_marker '<!-- delegate-pr-review:reply -->' \
   --slurpfile user "$WORK_DIR/user" \
-  --slurpfile pr "$WORK_DIR/pr" \
-  --slurpfile reviews "$WORK_DIR/reviews" \
-  --slurpfile comments "$WORK_DIR/comments" '
-  def lines: (. // "") | split("\n") | map(rtrimstr("\r"));
-  # 機械可読行は本文冒頭から最初の `---` までだけで探す。総括に引用されたフォーマット例を拾わないため。
-  def header: lines | (index("---") // length) as $end | .[:$end];
-  def machine_line($key): [header[] | select(startswith("<!-- \($key): "))][0];
-  def pairs: [scan("([a-z_]+)=([^ ]+)") | {key: .[0], value: .[1]}] | from_entries;
-
+  --slurpfile reviews "$WORK_DIR/reviews" '
   ($user[0].login) as $me
-  | [$reviews[0][] | select(.body | lines | index($marker) != null)] as $marked
+  | [$reviews[0][] | select((.body // "") | split("\n") | map(rtrimstr("\r")) | index($marker) != null)] as $marked
   | [$marked[] | select(.user.login == $me and .state == "COMMENTED")] as $matched
-  | if ($matched | length) == 0 then
-      {status: "not_found",
-       reason: (if ($marked | length) == 0 then "依頼マーカーを持つ Review が無い"
-                else "依頼マーカーを持つ Review はあるが、投稿者か state が違う: "
-                     + ([$marked[] | "\(.id) (\(.user.login) / \(.state))"] | join(", ")) end)}
-    elif ($matched | length) > 1 then
-      {status: "ambiguous", reason: ("依頼マーカーを持つ Review が複数ある: " + ([$matched[].id | tostring] | join(", ")))}
-    else
-      $matched[0] as $r
-      | ($r.body | machine_line("AI-REVIEW-RESULT")) as $result
-      | ($r.body | machine_line("AI-REVIEW-EXTERNAL")) as $external
-      | ($r.body | machine_line("AI-REVIEW-ESCALATE")) as $escalate
-      | (if $result == null then null else $result | pairs | map_values(tonumber) end) as $counts
-      | [$comments[0][] | select(.in_reply_to_id != null and .user.login == $me and ((.body // "") | contains($reply_marker))) | .in_reply_to_id] as $replied
-      | [$comments[0][] | select(.pull_request_review_id == $r.id and .in_reply_to_id == null)
-         | {id, url: .html_url, path, line: (.line // .original_line), outdated: (.line == null and .original_line != null), body,
-            replied: (.id as $id | $replied | index($id) != null)}] as $findings
-      | {status: "found", reason: null,
-         review: {id: $r.id, url: $r.html_url, commit_id: $r.commit_id, head_sha: $pr[0].head.sha,
-                  head_moved: ($r.commit_id != $pr[0].head.sha), body: $r.body},
-         counts: $counts,
-         escalate: ($escalate != null and ($escalate | pairs | .escalate == "1")),
-         external: (if $external == null then null else
-           ($external | pairs | {skill, mode, verify_degraded}
-            | . + {degraded: (.skill == "none" or .verify_degraded == "true" or (.mode | IN("inline", "partial", "empty")))}) end),
-         findings: $findings,
-         missing_inline: ([(($counts // {}) | add // 0) - ($findings | length), 0] | max)}
-    end' >"$WORK_DIR/out" || die "Review の解析に失敗"
+  | if ($marked | length) == 0 then {status: "not_found", reason: null}
+    elif ($matched | length) == 1 then {status: "found", reason: null, review: $matched[0]}
+    else {status: "conflict", reason: ([$marked[] | "\(.id) (\(.user.login) / \(.state))"] | join(", "))}
+    end' >"$WORK_DIR/match" || die "Review の特定に失敗"
+
+if [ "$(jq -r .status "$WORK_DIR/match")" != found ]; then
+  cat "$WORK_DIR/match"
+  exit 0
+fi
+
+get "$PR_API" "$WORK_DIR/pr"
+get_all "$PR_API/comments" "$WORK_DIR/comments"
+
+jq -n \
+  --arg reply_marker '<!-- delegate-pr-review:reply -->' \
+  --slurpfile match "$WORK_DIR/match" \
+  --slurpfile pr "$WORK_DIR/pr" \
+  --slurpfile comments "$WORK_DIR/comments" '
+  # 機械可読行は本文冒頭から最初の `---` までだけで探す。総括に引用されたフォーマット例を拾わないため。
+  def values($key): split("\n") | map(rtrimstr("\r")) | .[:(index("---") // length)]
+    | [.[] | select(startswith("<!-- \($key): "))][0] // ""
+    | [scan("([a-z_]+)=([^ ]+)") | {key: .[0], value: .[1]}] | from_entries;
+
+  $match[0].review as $r
+  | ($r.body | values("AI-REVIEW-RESULT") | map(tonumber) | add // 0) as $total
+  | ($r.body | values("AI-REVIEW-EXTERNAL")) as $external
+  | [$comments[0][] | select(.in_reply_to_id != null and .user.login == $r.user.login and ((.body // "") | contains($reply_marker))) | .in_reply_to_id] as $replied
+  | [$comments[0][] | select(.pull_request_review_id == $r.id and .in_reply_to_id == null)] as $findings
+  | [$findings[] | select(.id as $id | $replied | index($id) == null)] as $open
+  | {status: "found", reason: null,
+     review: {id: $r.id, url: $r.html_url, commit_id: $r.commit_id, head_moved: ($r.commit_id != $pr[0].head.sha)},
+     escalate: (($r.body | values("AI-REVIEW-ESCALATE") | .escalate) == "1"),
+     external_degraded: ((($external.mode == "agent" or $external.mode == "external") and $external.verify_degraded != "true") | not),
+     findings: [$open[] | {id, path, line: (.line // .original_line), body}],
+     replied: (($findings | length) - ($open | length)),
+     missing_inline: ([$total - ($findings | length), 0] | max)}
+  ' >"$WORK_DIR/out" || die "Review の解析に失敗"
 cat "$WORK_DIR/out"

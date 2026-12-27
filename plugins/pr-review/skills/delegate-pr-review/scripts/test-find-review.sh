@@ -63,7 +63,7 @@ reset() {
   echo '[]' > "$FIXTURE/reviews"
   echo '[]' > "$FIXTURE/comments"
 }
-put() { local name=$1; shift; printf '%s\n' "$@" | jq -s . > "$FIXTURE/$name"; }
+put() { local name=$1; shift; { [ $# -eq 0 ] || printf '%s\n' "$@"; } | jq -s . > "$FIXTURE/$name"; }
 
 # expect <説明> <期待 exit> <jq 式 (真偽値。空なら stdout が空であること)> [<REQUEST_ID>]
 expect() {
@@ -82,37 +82,41 @@ put reviews "$(review 1 me COMMENTED "$HEAD" "$(body "$OTHER")")" "$(review 2 me
 put comments "$(comment 20 2 null me '[must] a')" "$(comment 21 2 null me '[should] b' null)" "$(comment 30 3 null me '[must] 別の Review')" \
   "$(comment 40 4 20 me $'> [AI 自動投稿]\n直した\n<!-- delegate-pr-review:reply -->')" "$(comment 41 5 21 you '<!-- delegate-pr-review:reply -->')" "$(comment 42 6 21 me '人の返信')"
 expect "マーカーが一致する Review だけを選ぶ" 0 '.status == "found" and .review.id == 2 and .reason == null'
-expect "指摘はその Review の先頭コメントだけ" 0 '[.findings[].id] == [20, 21]'
-expect "replied は自分の返信マーカーだけで決まる" 0 '[.findings[].replied] == [true, false]'
-expect "line が無い指摘は original_line と outdated で返す" 0 '.findings[1] | .line == 9 and .outdated'
-expect "件数の合計との差を missing_inline で返す" 0 '.counts.must == 1 and .counts.should == 2 and .missing_inline == 1'
+expect "指摘はその Review の先頭コメントのうち、自分の返信マーカーが付いていないものだけ" 0 '[.findings[].id] == [21] and .replied == 1'
+expect "line が無い指摘は original_line で返す" 0 '.findings[0].line == 9'
+expect "件数の合計と指摘の件数 (返信済みを含む) の差を missing_inline で返す" 0 '.missing_inline == 1'
 expect "head が同じなら head_moved は偽" 0 '.review.head_moved | not'
-expect "機械可読行が無ければ escalate は偽、external は null" 0 '(.escalate | not) and .external == null'
+expect "行が無ければ escalate は偽、外部レビューは縮退とみなす" 0 '(.escalate | not) and .external_degraded'
 
 reset
 put reviews "$(review 2 me COMMENTED "$OLD" "$(body "$ID" $'<!-- AI-REVIEW-EXTERNAL: skill=scan-diff-findings mode=agent verify_degraded=false finders=5/5 findings=9 omitted=0 -->\n<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->\n')")"
-expect "escalate=1 と縮退なしの外部レビュー行を読む" 0 '.escalate and .external.mode == "agent" and (.external.degraded | not)'
+expect "escalate=1 と縮退なしの外部レビュー行を読む" 0 '.escalate and (.external_degraded | not)'
 expect "commit_id が現 head と違えば head_moved は真" 0 '.review.head_moved'
 
-for line in 'skill=none mode=null verify_degraded=null' 'skill=x mode=inline verify_degraded=false' 'skill=x mode=partial verify_degraded=false' 'skill=x mode=empty verify_degraded=null' 'skill=x mode=agent verify_degraded=true'; do
+put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" '<!-- AI-REVIEW-EXTERNAL: skill=x mode=external verify_degraded=null finders=n/a -->')")"
+expect "内訳を返さない外部レビューは縮退としない" 0 '.external_degraded | not'
+
+for line in 'skill=none mode=null verify_degraded=null' 'skill=x mode=inline verify_degraded=false' 'skill=x mode=partial verify_degraded=false' 'skill=x mode=empty verify_degraded=null' 'skill=x mode=agent verify_degraded=true' 'skill=x mode=unknown_new verify_degraded=false'; do
   put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" "<!-- AI-REVIEW-EXTERNAL: $line -->")")"
-  expect "縮退と判定する: $line" 0 '.external.degraded'
+  expect "縮退と判定する: $line" 0 '.external_degraded'
 done
 
-put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" '' $'例:\n<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->\n<!-- AI-REVIEW-EXTERNAL: skill=none mode=null verify_degraded=null -->')")"
-expect "総括に引用された機械可読行を拾わない" 0 '(.escalate | not) and .external == null'
+put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" '' $'例:\n<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->\n<!-- AI-REVIEW-EXTERNAL: skill=x mode=agent verify_degraded=false -->')")"
+expect "総括に引用された機械可読行を拾わない" 0 '(.escalate | not) and .external_degraded'
 
 put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" | sed 's/$/\r/')")"
-expect "CRLF の本文でも特定できる" 0 '.status == "found" and .counts.should == 2'
+expect "CRLF の本文でも特定できる" 0 '.status == "found" and .missing_inline == 3'
 
 reset
 expect "Review が無ければ not_found" 0 '.status == "not_found" and (has("review") | not)'
 put reviews "$(review 2 me COMMENTED "$HEAD" "引用: \`<!-- delegate-pr-review:request=$ID -->\`")"
 expect "行の途中に引用されたマーカーは一致としない" 0 '.status == "not_found"'
 put reviews "$(review 2 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 me PENDING "$HEAD" "$(body "$ID")")"
-expect "別の投稿者や未 submit の Review は選ばず理由に出す" 0 '.status == "not_found" and (.reason | contains("2 (you / COMMENTED)") and contains("3 (me / PENDING)"))'
+expect "別の投稿者や未 submit の Review は選ばず理由に出す" 0 '.status == "conflict" and (.reason | contains("2 (you / COMMENTED)") and contains("3 (me / PENDING)"))'
 put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 me COMMENTED "$HEAD" "$(body "$ID")")"
-expect "2 件以上なら ambiguous" 0 '.status == "ambiguous" and (.reason | contains("2, 3")) and (has("findings") | not)'
+expect "2 件以上なら conflict" 0 '.status == "conflict" and (.reason | contains("2 (") and contains("3 (")) and (has("review") | not)'
+put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 you COMMENTED "$HEAD" "$(body "$ID")")"
+expect "他人が写したマーカーは特定を妨げない" 0 '.status == "found" and .review.id == 2'
 
 reset
 { jq -n '[range(100) | {id: (. + 1000), user: {login: "you"}, state: "COMMENTED", commit_id: "x", html_url: "", body: null}]'; put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")"; cat "$FIXTURE/reviews"; } | jq -s add > "$T/many" && mv "$T/many" "$FIXTURE/reviews"
@@ -121,6 +125,8 @@ echo 'reviews:2' > "$FIXTURE/fail"
 expect "途中のページの失敗を not_found にしない" 1 ''
 echo 'comments:1' > "$FIXTURE/fail"
 expect "コメントの取得に失敗したら何も出さない" 1 ''
+put reviews
+expect "Review が無ければコメントを取りに行かない" 0 '.status == "not_found"'
 
 reset
 expect "大文字の UUID は引数エラー" 2 '' "$(printf '%s' "$ID" | tr a-f A-F)"

@@ -23,7 +23,7 @@ description: 'PR レビュー結果を1つの Review として GitHub に投稿�
 - レビュー本文。次のどちらか:
   - **`HANDOFF_PATH`** (`run-pr-review` 経由): `compose-review` が PR モードで書き出した完成 JSON の絶対パス。中身を読み上げたり書き写したりせず、手順 1 のスクリプトにパスのまま渡す。併せて次を受け取る:
     - `COMMIT_ID`: 投稿先の head SHA。JSON の `commit_id` と違えばスクリプトが投稿を止める。
-    - `DELEGATION_ID` (任意): 委譲依頼の UUID。スクリプトが `body` の末尾に識別マーカーを 1 行付ける。
+    - `DELEGATION_ID` (任意): 委譲依頼の UUID。スクリプトが `body` と各指摘の末尾に識別マーカーを 1 行付ける。
   - **Payload** (人手 / 外部システムから直接): スキーマと例は [`references/payload-schema.md`](references/payload-schema.md)。この経路のときだけ読む。
 
 ## 手順

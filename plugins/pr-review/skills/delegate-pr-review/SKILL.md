@@ -32,10 +32,16 @@ description: 作成済み PR を実装履歴を渡さないレビュー役に委
 
 ## 依頼と Review の対応付け
 
-A は依頼ごとに小文字の UUID (`REQUEST_ID`) を作り、B の `run-pr-review` に `DELEGATION_ID` として渡す。`post-pr-review` が Review 本文に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` を書くので、A は `scripts/find-review.sh` でそのマーカーを持つ Review を探す。
+A は依頼ごとに小文字の UUID (`REQUEST_ID`) を作り、B の `run-pr-review` に `DELEGATION_ID` として渡す。`post-pr-review` が Review 本文と各指摘に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` を書くので、A は `scripts/find-review.sh` でそのマーカーを持つ Review を探す。
 
 - **対応する Review はマーカーだけで決める**。時刻・投稿者・B が知らせた ID から推測しない。B の知らせは、A が Review を探し始める合図として使う。
 - 同じラウンドをやり直すときは同じ `REQUEST_ID` を使う。前の B が投稿の直後に止まっていても、やり直す前に見つけられるため。ラウンドが変われば新しくする。
+- **B を起動する前に**、A で次の 2 つが成功することを確かめる。失敗したら起動せずに報告する (B がレビューを終えても、A が Review の特定も返信もできないため)。
+
+  ```bash
+  gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER> --jq .head.sha
+  gh api user --jq .login
+  ```
 
 ## 共通の制約
 
@@ -47,19 +53,11 @@ A は依頼ごとに小文字の UUID (`REQUEST_ID`) を作り、B の `run-pr-r
 
 ## PR のイベント通知の扱い
 
-B は A と同じ GitHub アカウントで投稿するので、webhook やアプリの PR モニタにも B の Review が届く。委譲した PR に同じアカウントの投稿が届いたら、次のとおり見分ける。委譲を終えた後も同じ。
+B は A と同じ GitHub アカウントで投稿するので、webhook やアプリの PR モニタにも B の Review と指摘が届く。通知の本文が次のどちらかなら**何もしない**。委譲を終えた後も同じ。
 
-| 届いたもの | 扱い |
-|---|---|
-| 本文に `<!-- delegate-pr-review:request=` を含む Review と、その Review に属する指摘コメント | 何もしない。B の Review には、選んだ経路の Phase 2 でだけ対応する (両方で扱うと、同じ指摘に二重に修正・返信するため) |
-| 先頭行の `[AI 自動投稿]` か、`<!-- delegate-pr-review:reply -->` を含む返信 | 何もしない (B の `resolve-pr-threads` の返信か、A の返信) |
-| それ以外 (手動で実行した AI レビュー、ユーザーが書いたコメント等) | 通常の PR 監視の流れで扱う |
+- `<!-- delegate-pr-review:` を含む (B の Review と指摘、A の返信)
+- 先頭行に `[AI 自動投稿]` を含む返信 (B の `resolve-pr-threads` の返信)
 
-別のアカウントの投稿は、すべて通常の流れで扱う。
+B の Review には、選んだ経路の Phase 2 でだけ対応する。通知でも扱うと、同じ指摘に二重に修正・返信するため。
 
-通知だけで決められないとき (コメントの通知に Review の ID が無い、本文が途中で切れている等) は、REST で引く。
-
-```bash
-gh api repos/<OWNER>/<REPO>/pulls/comments/<コメントの ID> --jq .pull_request_review_id
-gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews/<Review の ID> --jq .body
-```
+それ以外 (別のアカウントの投稿、手動で実行した AI レビュー、ユーザーが書いたコメント等) は、通常の PR 監視の流れで扱う。マーカーは本文の末尾にあるので、同じアカウントの投稿で本文が途中で切れているときは、`gh api` で全文を引いて確かめる。

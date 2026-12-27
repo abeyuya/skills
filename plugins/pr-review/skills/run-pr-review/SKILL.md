@@ -16,7 +16,7 @@ PR レビュー一式 (PR 情報取得 → `compose-review` でレビュー本�
 - `THREAD_RESOLVE_SCOPE`: `resolve-pr-threads` に渡す resolve 範囲。`all` / `own` / `none`。省略時は `all`。
 - `SELF_LOGIN` (任意, `THREAD_RESOLVE_SCOPE=own` 時): 自身を判定するための `author.login`。caller が判明していれば渡す。Step 5 で `resolve-pr-threads` に転送される。
 - `EXPECTED_HEAD_SHA` (任意): レビュー対象を固定する 40 桁小文字 hex SHA。指定時は Step 2 と投稿直前に API の現 head と照合する。不一致なら投稿・resolve をせず停止する。
-- `DELEGATION_ID` (任意): 委譲依頼の小文字 UUID (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)。指定時は `post-pr-review` が Review 本文に識別マーカーを付ける。`EXPECTED_HEAD_SHA` とは独立で、片方だけでも渡せる。2 つの形式は最初に検証し、不正ならエラー停止する。
+- `DELEGATION_ID` (任意): 委譲依頼の小文字 UUID (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)。指定時は `post-pr-review` が Review 本文と各指摘に識別マーカーを付ける。`EXPECTED_HEAD_SHA` とは独立で、片方だけでも渡せる。2 つの形式は最初に検証し、不正ならエラー停止する。
 
 ## 手順
 

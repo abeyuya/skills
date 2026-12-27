@@ -8,20 +8,19 @@ A が B の最終結果を待ち、同じターンで指摘への対応まで進
 - `REVIEW_MODEL` は省略時に A のモデルを使う。モデル ID は起動引数に必ず明示する。A のモデルを確定できなければ、利用可能なモデルから選んで ID と選択理由を報告する。指定モデルが使えなければ黙って変更せず停止する。
 - `REVIEW_EFFORT` は既定 `medium`。対応する起動引数があれば明示する。指定できなければ「要求値・実効値不明」と報告し、設定したとは書かない。
 - GitHub 認証と、B から読める `run-pr-review`、`compose-review`、`post-pr-review`、`resolve-pr-threads` が必要。パスは読み込んだ skill の実体から解決する。古いインストール版を誤って選ばないよう、B には今回使う `run-pr-review/SKILL.md` の絶対パスを渡す。
-- A と B で `gh api` が GitHub の REST API を呼べることを確かめる (`gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER> --jq .html_url` と `gh api user --jq .login`)。Review の特定と返信に使う。確かめる前に B を起動しない。
 
 Codex に `Skill` ツールが無い場合は、指定された `SKILL.md` を読み現在コンテキストで手順を実行する。相対参照・補助スクリプトはその実体の場所を基準にする。`Read` / `Write` / `Bash` / `Grep` 等はホストの読み書き・コマンド・検索ツールを使う。GitHub MCP は実際の機能・schema を確認し、Claude 固有の名前やモデルは移植しない。この読み替えを B にも渡す。
 
 ## Phase 1: A が依頼する
 
-1. `run-pr-review` Step 1 の規則で PR を確定し、API から現 head SHA と認証ユーザーを取得する。PR とスキルの必要な読み取り・投稿・返信機能を確認する。権限を緩める設定は追加しない。GitHub への投稿は、ユーザーがレビュー委譲を依頼した範囲で行う。
-2. この会話に同じ PR の状態があれば先に確認する。B が動作中・結果待ちなら新しく起動しない。失敗後はユーザーの明示的な再開まで再試行しない。対応途中なら保存した指摘ごとの進捗から再開し、Review 全体を最初から処理しない。
-3. PR ごとに `PR / HEAD_SHA / ROUND / MAX_REVIEW_ROUNDS / REQUEST_ID / B_AGENT_ID / REVIEW_ROOT / LOCK_PATH / ACTIVE / HANDLED_REVIEW_IDS / COMMENT_PROGRESS` を記録する。`STATUS` は `prepared / running / responding / completed / failed / stale / unknown`、停止理由は `REASON`、更新を検出した SHA は `OBSERVED_HEAD_SHA` に保存する。処理中の Review は `PROCESSING_REVIEW_ID` とし、全指摘の対応を終えるまで `HANDLED_REVIEW_IDS` に入れない。初回の `ROUND` は `1`。同じラウンドの再開では保存値を維持する。`REQUEST_ID` はランダム UUID。ラウンドごとに新しくし、同じラウンドの明示的な再開では同じ値を使う。依頼前の状態を一時ディレクトリの JSON に保存し、その絶対パスも会話に残す。起動後に agent ID を追記する。起動結果が不明なら、新しい B を起動せず報告する。
+1. `run-pr-review` Step 1 の規則で PR を確定し、[SKILL.md](../SKILL.md)「依頼と Review の対応付け」の起動前の確認で現 head SHA と認証ユーザーを取得する。PR とスキルの必要な読み取り・投稿・返信機能を確認する。権限を緩める設定は追加しない。GitHub への投稿は、ユーザーがレビュー委譲を依頼した範囲で行う。
+2. この会話に同じ PR の状態があれば先に確認する。B が動作中・結果待ちなら新しく起動しない。失敗後はユーザーの明示的な再開まで再試行しない。対応途中 (`STATUS=responding`) なら Phase 2「検証と対応」の 2 から再開する。
+3. PR ごとに `PR / HEAD_SHA / ROUND / MAX_REVIEW_ROUNDS / REQUEST_ID / B_AGENT_ID / REVIEW_ROOT / LOCK_PATH` を記録する。`STATUS` は `prepared / running / responding / completed / failed / stale / unknown`、停止理由は `REASON`、更新を検出した SHA は `OBSERVED_HEAD_SHA` に保存する。初回の `ROUND` は `1`。同じラウンドの再開では保存値を維持する。`REQUEST_ID` はランダム UUID。ラウンドごとに新しくし、同じラウンドの明示的な再開では同じ値を使う。依頼前の状態を一時ディレクトリの JSON に保存し、その絶対パスも会話に残す。起動後に agent ID を追記する。起動結果が不明なら、新しい B を起動せず報告する。
 
    状態の保存後、`python3 <この skill>/scripts/review-lock.py acquire --pr <PR> --request-id <REQUEST_ID> --state-path <状態JSONの絶対パス>` を実行する。同じホストの別チャットも同じ既定レジストリを使い、PR ごとの原子的なディレクトリ作成で重複起動を防ぐ。`acquired` または同じ依頼の `owned` だけを成功とし、結果の `lock_path` を `LOCK_PATH` に保存する。`busy`・所有者不明・実行失敗なら B を起動せず、返された既存状態の保存先と理由を報告する。他の依頼のロックを勝手に削除しない。ユーザーが既存依頼の再開を明示した場合だけ、その状態と B の稼働状況を確認して元の依頼 ID で続ける。`--registry-root` による保存先変更は隔離テストだけに使う。
 4. 起動前に B 専用の Git 領域 `REVIEW_ROOT` を作り、A と `FETCH_HEAD` を共有しないことを確認する。例えば一意の一時ディレクトリ配下へ `git clone --no-hardlinks --no-checkout <A のリポジトリ> <REVIEW_ROOT>` でコピーし、その origin を A と同じリモート URL に設定する。共有 checkout での実行は認めない。隔離領域を作れなければ B を起動せず停止する。これにより別チャットの fetch がレビューの base SHA を書き換える競合を防ぐ。
 5. 下の依頼テンプレートを埋めて B を 1 体起動する。実装時の会話・判断・期待するレビュー結果を追加しない。A の checkout を切り替えない。B の git 操作とレビュー用スクリプトはすべて `REVIEW_ROOT` を cwd にして実行し、共有 checkout の未 commit 変更をレビュー対象に混ぜない。
-6. `ACTIVE=true` と起動引数のモデル・effort を保存し、B の結果を待つ。起動成功だけをレビュー完了と報告しない。状態が変わらない短時間のポーリングを繰り返さず、ホストの待機・完了通知を使う。割り込みやツールの待機制限でターンを終える場合は、agent ID と再開に必要な状態を残し、自動再開や監視登録を約束しない。
+6. `STATUS=running` と起動引数のモデル・effort を保存し、B の結果を待つ。起動成功だけをレビュー完了と報告しない。状態が変わらない短時間のポーリングを繰り返さず、ホストの待機・完了通知を使う。割り込みやツールの待機制限でターンを終える場合は、agent ID と再開に必要な状態を残し、自動再開や監視登録を約束しない。
 
 ### B への依頼テンプレート
 
@@ -55,11 +54,11 @@ GitHub MCP は実際に利用可能な機能・schema を確認する。
 ### B が行うこと
 
 1. 指定パスの `run-pr-review` を読む。`EXPECTED_HEAD_SHA` と `DELEGATION_ID` の入力に対応していなければ `failed` を返す。スキルが無い・ツール不足・権限拒否の場合も同じ。依頼された PR 以外のレビューを開始しない。
-2. この依頼の Review が投稿済みでないかを `<DELEGATE_SKILL のディレクトリ>/scripts/find-review.sh` で確かめる (`REQUEST_ID` に `DELEGATION_ID` を渡す。使い方は [共通の対応手順](respond-to-review.md) Step 1)。既存 Review を削除・上書きしない。
-   - `found` で `review.commit_id` が `EXPECTED_HEAD_SHA`: 再投稿せず、その ID で `posted` を返す。
-   - `not_found` で `reason` が「依頼マーカーを持つ Review が無い」: API の現 head と `EXPECTED_HEAD_SHA` を照合し、同じなら 3 に進む。異なれば投稿せず `stale` を返す。
-   - それ以外 (複数・投稿者や state や SHA の不一致・スクリプトの失敗): `unknown` を返す。
-3. `run-pr-review` に対象 PR、`EXPECTED_HEAD_SHA`、`DELEGATION_ID` と `REVIEW_OPTIONS` を渡し、投稿・過去スレッド整理・報告まで現在コンテキストで実行する。`MAX_INLINE_COMMENTS=unlimited` を渡す。`compose-review` が一時ファイルを書いても途中で応答を終えない。
+2. この依頼の Review が投稿済みでないかを `bash '<DELEGATE_SKILL のディレクトリ>/scripts/find-review.sh' OWNER=<OWNER> REPO=<REPO> PR_NUMBER=<PR_NUMBER> REQUEST_ID=<DELEGATION_ID>` で確かめる。既存 Review を削除・上書きしない。
+   - `status` が `found` で `review.commit_id` が `EXPECTED_HEAD_SHA`: 再投稿せず、その ID で `posted` を返す。
+   - `status` が `not_found`: API の現 head と `EXPECTED_HEAD_SHA` を照合し、同じなら 3 に進む。異なれば投稿せず `stale` を返す。
+   - それ以外 (`conflict`・SHA の不一致・スクリプトの失敗): `unknown` を返す。
+3. `run-pr-review` に対象 PR、`EXPECTED_HEAD_SHA`、`DELEGATION_ID` と `REVIEW_OPTIONS` を渡し、投稿・過去スレッド整理・報告まで現在コンテキストで実行する。`compose-review` が一時ファイルを書いても途中で応答を終えない。
 4. 投稿レスポンスの Review ID、または手順 2 と同じ正確な識別子で Review ID を確定する。投稿成功後に resolve が失敗しても、Review の存在を検証できれば `posted` とし、`reason` に残作業を書く。投稿の成否や ID が不明なら `unknown`。投稿済みかもしれない状態を「未投稿」として再試行しない。
 5. [結果 schema](result.schema.json) に従って JSON を返す。`head_sha` は依頼された SHA。`posted` 以外は `review_id=null` とし、`reason` に実際の失敗理由を書く。指摘ゼロと失敗を混同しない。B の最終応答を返すだけでよく、A への別チャット送信や新規チャット作成は行わない。
 
@@ -73,11 +72,10 @@ PR の webhook とアプリの PR モニタの通知は、[SKILL.md](../SKILL.md
 
 ### 検証と対応
 
-1. `failed` / `stale` / `unknown`、JSON 不正、依頼識別情報の不一致、B の異常終了なら、`ACTIVE=false` と原因を保存して報告する。B の失敗 status は `STATUS` に引き継ぎ、JSON 不正・識別不一致は `failed`、投稿や起動の成否不明は `unknown` にする。不一致の `REASON` には期待値と受信値を残す。修正・push・返信・自動再試行はしない。B がまだ動いているなら結果未確定として起動済み ID を保持し、2 体目を起動しない。再開を依頼されたら、まず同じ依頼 ID の投稿済み Review を確認する。対象 SHA が変わった場合は、旧 B の終了と投稿済み Review の照合を確認してから、保存した旧 `REQUEST_ID` と状態 JSON のパスで自分のロックを解放する。解放できなければ状態を保持して停止する。解放後に古いラウンドを閉じ、新しい依頼 ID と SHA で始める。
-2. `posted` なら [共通の対応手順](respond-to-review.md) の Step 1 を行う。`found` でないか、`review.id` が結果の `review_id` と、または `review.commit_id` が `HEAD_SHA` と違えば、対応せず停止する。対応済み ID なら再処理しない。
-3. `review.head_moved` が真なら `stale` として停止する。古い行番号で自動修正・返信しない。
-4. Review ID と指摘ごとの進捗を保存し、共通の対応手順の Step 2〜5 を行う。途中で中断したときは、実際の commit を照合して Step 1 からやり直す (返信済みの指摘は `replied` で除かれる)。ただし、中断前に自分で push した回は 3 の `stale` を適用しない。
-5. 指摘への対応を終えた Review ID を `HANDLED_REVIEW_IDS` に追加し、`PROCESSING_REVIEW_ID` を空にする。push 済みかつ `ROUND < MAX_REVIEW_ROUNDS` の場合だけ、保存した状態を完了にしたうえで自分のロックを解放し、`ROUND` を `1` 増やす。増やした値を次のラウンドの状態に保存し、新しい現 head・依頼 ID・B で Phase 1 を繰り返す。それ以外は、指摘ゼロ・返信のみ・上限到達のいずれでも `ACTIVE=false / STATUS=completed` として終える。処理途中やユーザーの判断待ちで中断するときは `STATUS=responding` と進捗を保ち、対応済みにせず B も再起動しない。
+1. `failed` / `stale` / `unknown`、JSON 不正、依頼識別情報の不一致、B の異常終了なら、原因を保存して報告する。B の失敗 status は `STATUS` に引き継ぎ、JSON 不正・識別不一致は `failed`、投稿や起動の成否不明は `unknown` にする。不一致の `REASON` には期待値と受信値を残す。修正・push・返信・自動再試行はしない。B がまだ動いているなら結果未確定として起動済み ID を保持し、2 体目を起動しない。再開を依頼されたら、まず同じ依頼 ID の投稿済み Review を確認する。対象 SHA が変わった場合は、旧 B の終了と投稿済み Review の照合を確認してから、保存した旧 `REQUEST_ID` と状態 JSON のパスで自分のロックを解放する。解放できなければ状態を保持して停止する。解放後に古いラウンドを閉じ、新しい依頼 ID と SHA で始める。
+2. `posted` なら [共通の対応手順](respond-to-review.md) の Step 1 を行う。`found` でないか、`review.id` が結果の `review_id` と、または `review.commit_id` が `HEAD_SHA` と違えば、対応せず停止する。
+3. `STATUS=responding` を保存し、共通の対応手順の Step 2〜5 を行う。
+4. 対応を終えたら、push 済みかつ `ROUND < MAX_REVIEW_ROUNDS` の場合だけ、保存した状態を完了にしたうえで自分のロックを解放し、`ROUND` を `1` 増やす。増やした値を次のラウンドの状態に保存し、新しい現 head・依頼 ID・B で Phase 1 を繰り返す。それ以外は、指摘ゼロ・返信のみ・上限到達のいずれでも `STATUS=completed` として終える。処理途中やユーザーの判断待ちで中断するときは `STATUS=responding` のままにし、B も再起動しない。
 
 B の作業終了を確認し、正常完了したら `python3 <この skill>/scripts/review-lock.py release --pr <PR> --request-id <REQUEST_ID> --state-path <状態JSONの絶対パス>` で自分のロックを解放する。所有者が違う場合は解放せず報告する。A がこの依頼用に作成した `REVIEW_ROOT` だけを削除し、状態 JSON は残す。失敗・判断待ち・再開待ちではロックと隔離領域を状態とともに保持する。
 
