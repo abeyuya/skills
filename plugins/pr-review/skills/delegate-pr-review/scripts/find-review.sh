@@ -5,7 +5,7 @@
 #   bash find-review.sh OWNER=<owner> REPO=<repo> PR_NUMBER=<n> REQUEST_ID=<uuid>
 #   bash find-review.sh OWNER=<owner> REPO=<repo> PR_NUMBER=<n> REVIEW_ID=<n>   # マーカーで決まらず、ユーザーが Review を選んだとき
 #
-# REVIEW_ID を渡した回は、その Review をそのまま読む (無ければ exit 1。submit されていなければ conflict)。
+# REVIEW_ID を渡した回は、その Review をそのまま読む (無ければ exit 1。COMMENTED でなければ conflict)。
 # REQUEST_ID を渡した回の対象は、本文に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` の独立した 1 行がある submit 済み (COMMENTED) の Review。
 #   - 自分のアカウントのものを選ぶ。無ければ、投稿者が 1 アカウントだけのときに、そのアカウントのものを選ぶ
 #     (B が GitHub MCP など別の認証で投稿した場合)。
@@ -16,7 +16,7 @@
 # 出力 (stdout, JSON):
 #   status : "found"     = 依頼の Review が決まった
 #            "not_found" = マーカーを持つ Review が無い
-#            "conflict"  = マーカーを持つ Review はあるが決まらない (自分のものが無く、投稿者が複数いる / submit されていない)
+#            "conflict"  = マーカーを持つ Review はあるが決まらない (自分のものが無く、投稿者が複数いる / COMMENTED でない)
 #   reason : conflict の内訳 (それ以外は null)
 #   以下は found のときだけ付く。
 #   review            : {id, url, commit_id, head_moved, body}。head_moved は PR の現 head が commit_id と違うか

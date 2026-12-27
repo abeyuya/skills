@@ -16,9 +16,9 @@ bash '<この skill のディレクトリ>/scripts/find-review.sh' OWNER=<OWNER>
 |---|---|
 | `found` | 依頼の Review が 1 件に決まった |
 | `not_found` | まだ投稿されていない |
-| `conflict` | マーカーを持つ Review はあるが、依頼のものを 1 件に決められない。やり直しても増えるだけなので、`reason` を報告してユーザーに任せる |
+| `conflict` | マーカーを持つ Review はあるが、依頼のものを 1 件に決められない (`REVIEW_ID` を渡した回は、B が投稿する種類 (`COMMENTED`) の Review でない)。やり直しても増えるだけなので、`reason` を報告してユーザーに任せる |
 
-**ユーザーが対応する Review を選んだとき** (`conflict` のとき、または B の知らせた Review がマーカーで見つからないとき): その数値 ID を `REVIEW_ID` として状態に残し、Step 1 からやり直す。`REVIEW_ID` が状態にある間は、再開したときも `REQUEST_ID` の代わりに `REVIEW_ID=<REVIEW_ID>` を渡す。`REQUEST_ID` を新しくしたら `REVIEW_ID` は消す。
+**ユーザーが対応する Review を選んだとき** (`conflict` のとき、または B の知らせた Review がマーカーで見つからないとき): `REQUEST_ID` の代わりに `REVIEW_ID=<その数値 ID>` を渡して Step 1 をやり直す。`found` なら `REVIEW_ID` を状態に残し、再開したときも同じように渡す。`REQUEST_ID` を新しくしたら `REVIEW_ID` は消す。
 
 ### Step 2. 指摘を読む
 

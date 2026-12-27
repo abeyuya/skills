@@ -19,15 +19,15 @@ cat > "$T/bin/gh" <<'GH'
 [ "$1" = api ] && [ $# -eq 2 ] || { echo "unexpected gh args: $*" >&2; exit 64; }
 path=${2%%\?*} page=${2##*&page=} per=30
 case $2 in *\?per_page=*) per=${2#*per_page=} per=${per%%&*} ;; esac
-name=$(basename "$path")
-[ "$name" = 7 ] && name=pr
+name=${path#repos/acme/widget/pulls/7/}
+[ "$name" = repos/acme/widget/pulls/7 ] && name=pr
 if [ -f "$FIXTURE/fail" ] && [ "$(cat "$FIXTURE/fail")" = "$name:$page" ]; then
   echo '{"message":"Server Error"}'; echo 'gh: Server Error (HTTP 502)' >&2; exit 1
 fi
 case $name in
   reviews | comments) jq --argjson p "$page" --argjson per "$per" '.[(($p - 1) * $per):($p * $per)]' "$FIXTURE/$name" ;;
   user | pr) cat "$FIXTURE/$name" ;;
-  [0-9]*) jq -e --argjson id "$name" '.[] | select(.id == $id)' "$FIXTURE/reviews" || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; } ;;
+  reviews/*) jq -e --argjson id "${name#*/}" '.[] | select(.id == $id)' "$FIXTURE/reviews" || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; } ;;
   *) echo "unexpected path: $2" >&2; exit 64 ;;
 esac
 GH
