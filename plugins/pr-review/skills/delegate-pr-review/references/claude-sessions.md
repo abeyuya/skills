@@ -68,7 +68,7 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
    - `STATUS=completed` → `ROUND` を 1 増やし、新しい `REQUEST_ID` で Step 2 に進む。ユーザーが明示的に呼び直したので、`MAX_REVIEW_ROUNDS` では止めない。
    - クラウド経路で B がまだ動いている → レビュー中と伝えて終える。`get_session` で B を 1 回引き (`B_ID` が不明なら、Step 2 で付ける title を `list_sessions` で探す)、`status_bucket` が `working` を含むとき。
    - それ以外 → `find-review.sh` ([共通の対応手順](respond-to-review.md) Step 1) で Review を探す。B の知らせだけが失われていることがあるため。
-     - `found` → `STATUS=responding` にし、Phase 2 Step 2 に進む (対応の途中なら、残りから再開することになる)。
+     - `found` → Phase 2 Step 1 の `found` と同じ処理をして、Step 2 に進む (対応の途中なら、残りから再開することになる)。
      - `not_found` で、サブエージェント経路の `waiting` → レビュー中とみなして終える (A からは確かめられないため)。止まっているなら、そう伝えればやり直すことを添える。ユーザーが既にそう言っていれば、次の行に進む。
      - `not_found` → 同じ `ROUND` と `REQUEST_ID` で Step 2 に進む。クラウド経路では先に前の B をアーカイブする (遅れて投稿させないため)。
      - `conflict` かスクリプトの失敗 → 内容を報告して終える。`conflict` は、ユーザーが改めてレビューを指示したら `completed` と同じに扱う。
@@ -128,7 +128,7 @@ B の worktree は A のリポジトリの中 (`.claude/worktrees/` 等) に作�
 - `source_url`: `https://github.com/<OWNER>/<REPO>`
 - `title`: `review: <OWNER>/<REPO>#<PR_NUMBER>` / `tags`: `["delegate-pr-review"]`
 - `model`: `<REVIEW_MODEL>` / `effort`: `<REVIEW_EFFORT>`
-- `extra_allowed_tools`: `Skill` / `Read` / `Glob` / `Grep`、`claude-code-remote` MCP の `send_message`、GitHub MCP があれば `run-pr-review` が使うツール (PR の一覧と読み取り・CI ログの取得・Review の投稿・スレッドへの返信と resolve)。MCP のツールは、A のツール一覧にある完全な名前 (`mcp__<サーバーの登録名>__<ツール名>`) で書く。`Bash` / `Write` / `Edit` / `Agent` は入れない (B はコードを変えないので、誤った編集や push を止める権限確認を残す)
+- `extra_allowed_tools`: `Skill` / `Read` / `Glob` / `Grep`、`claude-code-remote` MCP の `send_message`、GitHub MCP があれば `run-pr-review` が使うツール (PR の一覧と読み取り・CI ログの取得・Review の投稿・スレッドへの返信と resolve)。MCP のツールは、A のツール一覧にある完全な名前 (`mcp__<サーバーの登録名>__<ツール名>`) で書く。`Bash` / `Write` / `Edit` / `Agent` は入れない (B はコードを変えないので、誤った編集や push を auto モードの判定で止められるようにしておく。`bypassPermissions` では効かない)
 - `environment_id` / `permission_mode` は指定しない (A から引き継ぐ。`plan` にすると、承認待ちで止まる)
 
 返った ID を `B_ID` として記録する。起動できなかったら `STATUS=failed` にし、理由を報告して終える。起動できたかが分からないときは、`waiting` のままその旨を報告し、もう 1 体を起動しない。

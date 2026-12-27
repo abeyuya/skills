@@ -238,7 +238,8 @@ eq "機械可読行" "$LINES" "$(printf '%s\n%s\n%s' "$RESULT_LINE" "$EXTERNAL_L
 eq "マーカーは末尾の独立した 1 行" '.body | split("\n") | "\(.[-2])|\(.[-1])"' "|<!-- delegate-pr-review:request=$UUID -->"
 eq "総括を残す" '.body | contains("\n\n---\n\n総括\n\n<!-- ")' "true"
 eq "指摘の本文を残し、末尾に同じマーカーを付ける" '.comments[0].body | split("\n") | join("|")' "[must] x||<!-- delegate-pr-review:request=$UUID -->"
-run_handoff "HANDOFF body の無い指摘にマーカーだけの body を作らない" '.comments += [{path: "a", line: 1, side: "RIGHT"}]' DELEGATION_ID="$UUID"
+run_handoff "HANDOFF body の無い指摘にマーカーだけの body を作らない" '.comments += [.comments[0], {path: "a", line: 1, side: "RIGHT"}]' DELEGATION_ID="$UUID"
+eq "2 件目以降の指摘にもマーカーを付ける" '.comments[1].body == .comments[0].body and (.comments[1].body | contains("delegate-pr-review:request="))' "true"
 eq "body の無い指摘はそのまま" '.comments[-1] | has("body")' "false"
 
 run_handoff "HANDOFF error が null なら正常" '.error = null' COMMIT_ID="$SHA"

@@ -15,16 +15,17 @@ mkdir -p "$TMPDIR" "$FIXTURE" "$T/bin"
 
 cat > "$T/bin/gh" <<'GH'
 #!/usr/bin/env bash
-# `gh api <path>`: reviews / comments は fixture の配列を per_page=100 で切り出す。それ以外は 1 ファイルを返す。
+# `gh api <path>`: reviews / comments は fixture の配列を per_page (GitHub と同じく既定 30) で切り出す。それ以外は 1 ファイルを返す。
 [ "$1" = api ] && [ $# -eq 2 ] || { echo "unexpected gh args: $*" >&2; exit 64; }
-path=${2%%\?*} page=${2##*page=}
+path=${2%%\?*} page=${2##*&page=} per=30
+case $2 in *\?per_page=*) per=${2#*per_page=} per=${per%%&*} ;; esac
 name=$(basename "$path")
 [ "$name" = 7 ] && name=pr
 if [ -f "$FIXTURE/fail" ] && [ "$(cat "$FIXTURE/fail")" = "$name:$page" ]; then
   echo '{"message":"Server Error"}'; echo 'gh: Server Error (HTTP 502)' >&2; exit 1
 fi
 case $name in
-  reviews | comments) jq --argjson p "$page" '.[(($p - 1) * 100):($p * 100)]' "$FIXTURE/$name" ;;
+  reviews | comments) jq --argjson p "$page" --argjson per "$per" '.[(($p - 1) * $per):($p * $per)]' "$FIXTURE/$name" ;;
   user | pr) cat "$FIXTURE/$name" ;;
   *) echo "unexpected path: $2" >&2; exit 64 ;;
 esac
@@ -81,7 +82,7 @@ reset
 put reviews "$(review 1 me COMMENTED "$HEAD" "$(body "$OTHER")")" "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 me COMMENTED "$HEAD" '手で書いた Review')"
 put comments "$(comment 20 2 null me '[must] a')" "$(comment 21 2 null me '[should] b' null)" "$(comment 30 3 null me '[must] 別の Review')" \
   "$(comment 40 4 20 me $'> [AI 自動投稿]\n直した\n<!-- delegate-pr-review:reply -->')" "$(comment 41 5 21 you '<!-- delegate-pr-review:reply -->')" "$(comment 42 6 21 me '人の返信')"
-expect "マーカーが一致する Review だけを選ぶ" 0 '.status == "found" and .review.id == 2 and .reason == null'
+expect "マーカーが一致する Review だけを選ぶ" 0 '.status == "found" and .review.id == 2 and .review.url == "https://example.invalid/r/2" and .reason == null'
 expect "指摘はその Review の先頭コメントのうち、自分の返信マーカーが付いていないものだけ" 0 '[.findings[].id] == [21] and .replied == 1'
 expect "missing_inline は返信済みの指摘も GitHub 上にあるものとして数える" 0 '.missing_inline == 1'
 expect "line が無い指摘は original_line で返す" 0 '.findings[0].line == 9'
@@ -109,7 +110,7 @@ done
 put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" '' $'例:\n<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->\n<!-- AI-REVIEW-EXTERNAL: skill=x mode=agent verify_degraded=false -->')")"
 expect "総括に引用された機械可読行を拾わない" 0 '(.escalate | not) and .external_degraded'
 
-put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" | sed 's/$/\r/')")"
+put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" | awk '{ printf "%s\r\n", $0 }')")"
 expect "CRLF の本文でも特定できる" 0 '.status == "found" and .missing_inline == 3'
 
 reset
