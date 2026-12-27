@@ -5,18 +5,20 @@
 #   bash find-review.sh OWNER=<owner> REPO=<repo> PR_NUMBER=<n> REQUEST_ID=<uuid>
 #
 # 対象は、本文に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` の独立した 1 行がある submit 済み (COMMENTED) の Review。
-#   - 自分のアカウントのものがあれば、そのうち最初に投稿されたものを選ぶ (やり直しで 2 件になっても 1 件に決め、残りは duplicates で知らせる)。
-#   - 無ければ、別のアカウントのものが 1 件だけのときにそれを選ぶ (B が GitHub MCP など別の認証で投稿した場合)。
-# 投稿された Review の本文は誰でも読めるので、マーカーは後から写せる。自分のものを優先するのはそのため。
+#   - 自分のアカウントのものを選ぶ。無ければ、投稿者が 1 アカウントだけのときに、そのアカウントのものを選ぶ
+#     (B が GitHub MCP など別の認証で投稿した場合)。
+#   - 選んだアカウントのものが複数あれば、最初に投稿された 1 件に決め、残りは duplicates で知らせる (やり直しで 2 件になった場合)。
+# 投稿された Review の本文は誰でも読め、自分の古い Review は編集もできるので、マーカーは他人が写せる。
+# 投稿者が複数いるときに、時刻や ID の順だけで選ばないのはそのため。
 #
 # 出力 (stdout, JSON):
 #   status : "found"     = 依頼の Review が決まった
 #            "not_found" = マーカーを持つ Review が無い
-#            "conflict"  = マーカーを持つ Review はあるが決まらない (別のアカウントのものが複数 / submit されていない)
+#            "conflict"  = マーカーを持つ Review はあるが決まらない (自分のものが無く、投稿者が複数いる / submit されていない)
 #   reason : conflict の内訳 (それ以外は null)
 #   以下は found のときだけ付く。
 #   review            : {id, url, commit_id, head_moved, body}。head_moved は PR の現 head が commit_id と違うか
-#   duplicates[]      : 選ばなかった自分の Review の URL
+#   duplicates[]      : 選んだ Review と同じ投稿者の、残りの Review の URL
 #   escalate          : AI-REVIEW-ESCALATE 行が escalate=1 か
 #   external_degraded : AI-REVIEW-EXTERNAL 行から、縮退していないと確かめられなければ true (行が無い / 未知の mode を含む)
 #   findings[]        : まだ返信していない指摘 {id, path, line, body, replies: [{login, author_association, body}]}。
@@ -87,10 +89,12 @@ jq -n \
   ($user[0].login) as $me
   | [$reviews[0][] | select((.body // "") | split("\n") | map(rtrimstr("\r")) | index($marker) != null)] as $marked
   | [$marked[] | select(.state == "COMMENTED")] as $submitted
-  | ([$submitted[] | select(.user.login == $me)] | sort_by(.id)) as $mine
+  | [$submitted[] | select(.user.login == $me)] as $mine
+  | (if ($mine | length) > 0 then $mine
+     elif ($submitted | map(.user.login) | unique | length) == 1 then $submitted
+     else [] end | sort_by(.id)) as $matched
   | if ($marked | length) == 0 then {status: "not_found", reason: null}
-    elif ($mine | length) > 0 then {status: "found", reason: null, review: $mine[0], duplicates: [$mine[1:][].html_url]}
-    elif ($submitted | length) == 1 then {status: "found", reason: null, review: $submitted[0], duplicates: []}
+    elif ($matched | length) > 0 then {status: "found", reason: null, review: $matched[0], duplicates: [$matched[1:][].html_url]}
     else {status: "conflict", reason: ([$marked[] | "\(.id) (\(.user.login) / \(.state))"] | join(", "))}
     end' >"$WORK_DIR/match" || die "Review の特定に失敗"
 

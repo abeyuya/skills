@@ -65,12 +65,13 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
 3. クラウド経路では、自セッションを `get_session` (`session_id` を省略) で引く。`session_context.permission_mode` が `auto` か `bypassPermissions` でなければ停止する。自セッションの ID を `A_SESSION_ID` とする。
 4. `OWNER` / `REPO` / `PR_NUMBER` を確定し、[SKILL.md](../SKILL.md)「依頼と Review の対応付け」の起動前の確認を行う。
 5. この会話に同じ PR の状態があれば、次のとおり扱う (記録した `ROUTE` を使い、2 の結果より優先する)。
-   - `STATUS=completed` → 新しい委譲として、`ROUND=1` と新しい `REQUEST_ID` で Step 2 に進む。
-   - クラウド経路で B がまだ動いている → レビュー中と伝えて終える。`get_session` で B を 1 回引き (`B_ID` が不明なら、Step 2 で付ける title を `list_sessions` で探す)、`status_bucket` が `working` を含むとき。
+   - `STATUS=completed` → 新しい委譲として、`ROUND=1` と新しい `REQUEST_ID` で B を起動する (Phase 1 Step 2)。
+   - B がまだ動いている → レビュー中と伝えて終える。
+     - クラウド経路: `get_session` で B を 1 回引き (`B_ID` が不明なら、Step 2 で付ける title を `list_sessions` で探す)、`status_bucket` が `working` を含む (大文字小文字は区別しない) とき。
+     - サブエージェント経路: A からは確かめられないので、`waiting` なら動いているとみなす。止まっているなら、そう伝えれば続きを行うことを添える。ユーザーが既にそう言っていれば、動いていないものとして扱う。
    - それ以外 → `find-review.sh` ([共通の対応手順](respond-to-review.md) Step 1) で Review を探す。B の知らせだけが失われていることがあるため。
-     - `found` → Phase 2 Step 1 の `found` と同じ処理をして、Step 2 に進む (対応の途中なら、残りから再開することになる)。
-     - `not_found` で、サブエージェント経路の `waiting` → レビュー中とみなして終える (A からは確かめられないため)。止まっているなら、そう伝えればやり直すことを添える。ユーザーが既にそう言っていれば、次の行に進む。
-     - `not_found` → 前の B を片付けてから (Phase 2「B の片付け」。遅れて投稿させないため)、同じ `ROUND` と `REQUEST_ID` で Step 2 に進む。
+     - `found` → B は起動しない。Phase 2 Step 1 の `found` のときの処理をして、Phase 2 Step 2 に進む (対応の途中なら、残りから再開することになる)。
+     - `not_found` → 前の B を片付けてから (Phase 2「B の片付け」。遅れて投稿させないため)、同じ `ROUND` と `REQUEST_ID` で B を起動する (Phase 1 Step 2)。
      - `conflict` かスクリプトの失敗 → 内容を報告して終える。`conflict` は、ユーザーが改めてレビューを指示したら `completed` と同じに扱う。
 
    状態が無く、クラウド経路なら、Step 2 で付ける title のアーカイブされていないセッションを `list_sessions` で探す (PR の作成時刻より新しいものを `after_id` でページングする)。あれば別の会話が起動した B なので、起動せずにユーザーに確認する。
@@ -146,12 +147,12 @@ B の完了をポーリングで待たない (sleep / `send_later` / `ScheduleWa
 状態を記録した PR について、**`B_ID` の B** (`B_ID` が不明なら、PR と round が一致する知らせの送り主) から、報告・完了通知 (サブエージェント経路)、`[delegate-pr-review:done]` / `[delegate-pr-review:failed]`・`<child-session-event>` (クラウド経路) のどれかが届いたら始める。
 
 - `STATUS` が `responding` / `completed` なら何もしない (1 回の依頼に、報告と完了通知が別々に届くことがあるため)。
-- B がまだ動いているなら、次の知らせを待つ。`<child-session-event>` では `get_session` で B を 1 回引き、`status_bucket` が `working` を含むとき。サブエージェント経路では、完了通知に、報告は別のメッセージで届くとだけあるとき。
+- B がまだ動いているなら、次の知らせを待つ。`<child-session-event>` では `get_session` で B を 1 回引き、`status_bucket` が `working` を含む (大文字小文字は区別しない) とき。サブエージェント経路では、完了通知に、報告は別のメッセージで届くとだけあるとき。
 - それ以外は Step 1 に進む。`STATUS` が `failed` でも同じ (失敗と報告した後に B の知らせが届いた場合)。
 
 やり直しで置き換えた前の B から `done` が届いたら、対応はせず、その 1 行をユーザーに伝える (別の Review が投稿されているため)。
 
-PR の webhook やアプリの PR モニタの通知では始めない ([SKILL.md](../SKILL.md)「PR のイベント通知の扱い」)。Review の投稿後も、B は過去スレッドの整理を続けているため。
+PR の webhook やアプリの PR モニタの通知では始めない ([SKILL.md](../SKILL.md)「PR のイベント通知の扱い」)。Review の投稿後も、B は過去スレッドの整理を続けているため。例外は、`STATUS=responding` の間に、まだ返信していない指摘のスレッドに人が返信したとき。Step 1 から続ける。
 
 ### B の片付け
 

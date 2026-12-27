@@ -121,7 +121,9 @@ put reviews "$(review 2 mcp-user COMMENTED "$HEAD" "$(body "$ID")")"
 put comments "$(comment 20 2 null mcp-user '[must] a')" "$(comment 21 2 null mcp-user '[should] b')" "$(comment 40 4 20 me '<!-- delegate-pr-review:reply -->')"
 expect "別の認証で投稿された Review も 1 件だけなら選び、自分の返信を除く" 0 '.status == "found" and .review.id == 2 and [.findings[].id] == [21] and .duplicates == []'
 put reviews "$(review 2 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 other COMMENTED "$HEAD" "$(body "$ID")")"
-expect "別のアカウントのものが複数なら conflict" 0 '.status == "conflict" and (.reason | contains("2 (you / COMMENTED)") and contains("3 (other / COMMENTED)")) and (has("review") | not)'
+expect "自分のものが無く、投稿者が複数いれば conflict" 0 '.status == "conflict" and (.reason | contains("2 (you / COMMENTED)") and contains("3 (other / COMMENTED)")) and (has("review") | not)'
+put reviews "$(review 5 mcp-user COMMENTED "$HEAD" "$(body "$ID")")" "$(review 4 mcp-user COMMENTED "$HEAD" "$(body "$ID")")"
+expect "別の認証で 2 件になっても、投稿者が同じなら最初の 1 件を選ぶ" 0 '.status == "found" and .review.id == 4 and .duplicates == ["https://example.invalid/r/5"]'
 put reviews "$(review 3 me PENDING "$HEAD" "$(body "$ID")")"
 expect "submit されていない Review は conflict" 0 '.status == "conflict" and (.reason | contains("3 (me / PENDING)"))'
 put reviews "$(review 5 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 4 me COMMENTED "$HEAD" "$(body "$ID")")"

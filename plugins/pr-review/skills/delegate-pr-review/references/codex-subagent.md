@@ -14,7 +14,7 @@ Codex に `Skill` ツールが無い場合は、指定された `SKILL.md` を�
 ## Phase 1: A が依頼する
 
 1. `run-pr-review` Step 1 の規則で PR を確定し、[SKILL.md](../SKILL.md)「依頼と Review の対応付け」の起動前の確認で現 head SHA と認証ユーザーを取得する。PR とスキルの必要な読み取り・投稿・返信機能を確認する。権限を緩める設定は追加しない。GitHub への投稿は、ユーザーがレビュー委譲を依頼した範囲で行う。
-2. この会話に同じ PR の状態があれば先に確認する。B が動作中・結果待ちなら新しく起動しない。失敗後はユーザーの明示的な再開まで再試行しない。対応途中 (`STATUS=responding`) なら Phase 2「検証と対応」の 2 から再開する。
+2. この会話に同じ PR の状態があれば先に確認する。B が動作中・結果待ちなら新しく起動しない。失敗後はユーザーの明示的な再開まで再試行しない。対応途中 (`STATUS=responding`) なら Phase 2「検証と対応」1 の、再開を依頼されたときの規則に従う。
 3. PR ごとに `PR / HEAD_SHA / ROUND / MAX_REVIEW_ROUNDS / REQUEST_ID / B_AGENT_ID / REVIEW_ROOT / LOCK_PATH` を記録する。`STATUS` は `prepared / running / responding / completed / failed / stale / unknown`、停止理由は `REASON`、更新を検出した SHA は `OBSERVED_HEAD_SHA` に保存する。初回の `ROUND` は `1`。同じラウンドの再開では保存値を維持する。`REQUEST_ID` はランダム UUID。ラウンドごとに新しくし、同じラウンドの明示的な再開では同じ値を使う。依頼前の状態を一時ディレクトリの JSON に保存し、その絶対パスも会話に残す。起動後に agent ID を追記する。起動結果が不明なら、新しい B を起動せず報告する。
 
    状態の保存後、`python3 <この skill>/scripts/review-lock.py acquire --pr <PR> --request-id <REQUEST_ID> --state-path <状態JSONの絶対パス>` を実行する。同じホストの別チャットも同じ既定レジストリを使い、PR ごとの原子的なディレクトリ作成で重複起動を防ぐ。`acquired` または同じ依頼の `owned` だけを成功とし、結果の `lock_path` を `LOCK_PATH` に保存する。`busy`・所有者不明・実行失敗なら B を起動せず、返された既存状態の保存先と理由を報告する。他の依頼のロックを勝手に削除しない。ユーザーが既存依頼の再開を明示した場合だけ、その状態と B の稼働状況を確認して元の依頼 ID で続ける。`--registry-root` による保存先変更は隔離テストだけに使う。
