@@ -113,7 +113,7 @@ resolve する前に、なぜ resolve するのか根拠を一言コメントで
 1. caller から特定の commit SHA が明示されている場合はそれを採用する (caller の意図を尊重)。
 2. それ以外は `git blame <path> -L <line>,<line>` で該当行を最後に変更した commit を特定するのが最も確実。
 3. (2) で取れない場合は `git log --oneline -- <path>` で対象ファイルの commit 履歴から推定する。
-4. PR 全体の commit は `gh pr view <PR_NUMBER> --json commits` (CHANNEL=gh) / PR 読み取りツールの method=`get_commits` (CHANNEL=mcp) でも取得できる (補助情報)。
+4. PR 全体の commit は `gh pr view <PR_NUMBER> --repo <OWNER>/<REPO> --json commits` (CHANNEL=gh) / PR 読み取りツールの method=`get_commits` (CHANNEL=mcp) でも取得できる (補助情報)。
 
 commit URL は `https://github.com/<OWNER>/<REPO>/commit/<COMMIT_SHA>` 形式。
 

@@ -29,7 +29,7 @@ description: 'PR 差分またはローカルブランチ差分に対してレビ
 - `COMMIT_ID`: caller (orchestrator) が既に取得した head SHA。渡されれば Step 1 の head SHA **解決** を skip して `HEAD_SHA` に採用し、Step 6 の `commit_id` もこの値にする (二重取得回避 + force-push race 防止)。**ただし Step 1 の materialize で現 head と不一致 (= 取得後に force-push) と判明した場合は、そこで確定した現 head を `HEAD_SHA` / `commit_id` とする** (詳細は Step 1)。
 - `BASE_BRANCH`: PR の base ブランチ名。渡されれば非 default base の PR でも正しい diff 範囲 (`<base>...HEAD`) を取れる。未指定なら Step 1 が `git ls-remote --symref origin HEAD` で判定した default branch を base と仮定する (base ref 名を pure-git で引く標準手段が無いための既定。詳細は Step 1)。`COMMIT_ID` と同様、caller が既知なら渡す前提。
 - `EXISTING_THREADS_CONTEXT`: caller が既に取得した既存 reviewThreads の主旨サマリ (各スレッドの `path:line` 併記 1〜2 文要約)。Step 5 の重複指摘抑制に使う。
-- `CI_FAILURE_CONTEXT`: caller が既に収集した CI 失敗ログのサマリ。Step 5 で `[must]` 指摘の根拠として使う (失敗ジョブがあれば必ず `[must]` 扱いに昇格)。
+- `CI_FAILURE_CONTEXT`: caller が既に収集した CI 失敗ログのサマリ。Step 5 で `[must]` 指摘の根拠として使う (扱いは 5-3)。
 
 caller プロジェクト固有の方針は **プロジェクト指示ファイル** (Step 3) に置く運用に固定。個別パス指定の引数は持たない。
 
@@ -281,7 +281,7 @@ findings は `path` (リポジトリルート相対) / `line` / `summary` / `sev
 - **重複排除**: 同一 `path:line` かつ同主旨の指摘は 1 件に集約する (自前と外部レビューが同じ問題を指したケース)。位置が同じでも論点が別なら両方残す。
 - **重要度競合**: 同主旨で重要度が割れた場合は高い方を採用する (`[must]` > `[should]` > `[nit]` > `[question]` > `[pre_existing]`)。判定に迷えば残す方向 (取りこぼし回避優先)。
 - `EXISTING_THREADS_CONTEXT` が渡されている場合、同主旨の指摘は再掲しない (位置が同じでも論点が別なら新規指摘してよい)。重要度が既存より高い場合は別主旨として残す ([must]/[should] を dedupe で抑制すると実害大のため判定に迷えば残す方向)。
-- `CI_FAILURE_CONTEXT` が渡されている場合は **`[must]` 指摘の根拠として扱う**: 失敗ジョブが存在する以上「修正必須」であり `[nit]` や `[question]` で扱わない (詳細はスタイル参考ガイドの「CI の扱い」)。
+- `CI_FAILURE_CONTEXT` が渡されている場合は **`[must]` 指摘の根拠として扱う**: 失敗ジョブが存在する以上「修正必須」であり `[nit]` や `[question]` で扱わない (詳細はスタイル参考ガイドの「CI の扱い」)。抜粋から関連箇所を特定できない失敗 (「ログなし」や、抜粋が打ち切られたもの等) は、`[must]` の指摘にせず `## 総合判断` で 1 文触れる。
 - **件数上限の適用と `label_counts` の集計は `finalize-comments.sh` で行う** (結果が入力だけで決まる処理で、手で数えると数え間違いがそのまま CI の判定を誤らせるため。`post-pr-review` が `build-review-payload.sh` を使うのと同じ理由)。上の後処理まで済ませた全指摘を `{"comments": [...], "label_map": {...}}` の JSON にして、本 step で決めた **未作成の一意のパス** (例: `/tmp/compose-review-comments-<UTCタイムスタンプ>-<ランダム英数字 4〜6 文字>.json`。`HANDOFF_PATH` と同じ理由でファイルは先に作らない) に `Write` で書き、次の形で実行する (`MAX_INLINE_COMMENTS` が渡されていなければ引数ごと省く):
 
   ```bash

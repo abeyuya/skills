@@ -1,6 +1,6 @@
 ---
 name: run-local-review
-description: 現在のローカルブランチを対象に、PR を作る前段階で AI レビューを行う thin orchestrator。`compose-review` skill を (sub-agent を立てず) 現在コンテキストで直接呼んでレビュー本文を生成し、結果をチャットと markdown ファイルの両方に出力する。GitHub への投稿は行わない (post-pr-review / resolve-pr-threads は呼ばない)。
+description: 現在のローカルブランチの変更 (ベースブランチとの差分、無ければ staged、それも無ければ未 stage の変更) をレビューし、結果をチャットと markdown ファイルに出力する。push や PR 作成の前にレビューするときに使う。GitHub には投稿しない。作成済みの PR には `run-pr-review` を使う。
 ---
 
 # run-local-review skill

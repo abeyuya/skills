@@ -1,6 +1,6 @@
 ---
 name: distill-pr-reviews
-description: 期間内 merged PR のレビューコメント (AI 自動投稿 + 人間レビュー両方) を集約し、REVIEW.md に追記する価値のある指摘候補を proposals.md として出力する skill。一般的なレビュー観点 (レビュアーが REVIEW.md なしでも指摘するもの) は、出典から固有の文脈を読み取れればプロジェクト固有の観点に書き直し、読み取れなければ採用候補にせず保留 / 棄却に降格する (プロジェクト固有の観点を重点的に抽出する)。各候補には配置先 REVIEW.md (root / apps/web/REVIEW.md 等のディレクトリ別) を付けて振り分け、配置先ごとにそのまま追記できる断片ファイル (review-md/) も出力する。バグ修正PR (fix型title / bugラベル / revert 等で検知) の修正diffも抽出源にし、コメントの付かない hotfix からも再発防止のレビュー観点を抽出する。取り込み判定の信号収集はスクリプト、最終的な採否分類とクラスタリングと配置先決定は AI が行う。本 skill は read-only で、REVIEW.md の編集や PR 作成は行わない。収集スクリプトが gh CLI に依存するため gh チャネル専用 (gh の GraphQL が使えない web/remote セッション等では動かない)。
+description: merged PR のレビューコメントとバグ修正 PR の diff から、REVIEW.md に追記する価値のあるプロジェクト固有のレビュー観点を抽出し、proposals.md と配置先 REVIEW.md ごとの断片ファイルに出力する。過去の PR レビューを振り返って REVIEW.md を育てたいときに使う。read-only で、REVIEW.md の編集や PR 作成は行わない。gh の GraphQL が使える環境でだけ動く (Claude Code のクラウドセッションでは動かない)。
 ---
 
 # distill-pr-reviews skill
@@ -30,7 +30,7 @@ REVIEW.md を読むのは `compose-review` のレビュアー (LLM) で、null �
 - `FILTER_LABEL`: PR ラベルで絞り込む (例: `label:bug`)。省略時はフィルタなし。同上、`--search` に連結する。
 - `INCLUDE_AI_AUTHORED`: `> **[AI 自動投稿]**` プレフィックス付きのコメントを採否候補に含めるか。省略時 `true`。`false` の場合でも信号 (`is_ai_authored`) は付与するが、Phase C で AI が一律 reject に倒す。値は `true` / `false` を推奨するが、scripts/collect-signals.sh では大文字小文字 / 周辺空白を正規化し `1` / `yes` / `y` / `0` / `no` / `n` も受け入れる (それ以外は `exit 2`)。
 - `OUTPUT_DIR`: 出力先ディレクトリ。省略時は `/tmp/distill-pr-reviews/{repo}/{timestamp}` (例: `/tmp/distill-pr-reviews/skills/20260524T120000Z`)。caller が明示パスを指定した場合は既存ファイルがあれば上書きする。**リポジトリの作業ツリー外を指定すること** — Step 3.5 が `review-md/**/REVIEW.md` という実ファイル名の断片を書くため、リポジトリ配下に出すと `compose-review` の祖先 `REVIEW.md` 探索や次回蒸留の既存パス一覧に混入する。**リポジトリ配下のパスが渡された場合は `scripts/collect-signals.sh` が既定の `/tmp` 配下へ機械的に差し替える** (入力仕様に書くだけでは誰も実行しないため、`OUTPUT_DIR` を確定するスクリプト側で弾く)。差し替えた回は stderr WARNING に加え `meta.output_dir_relocated=true` が立つので、Step 4 の caller 報告に 1 行添える。
-  - `{repo}`: `OWNER/REPO` の `REPO` 部分 (取得失敗時は `local`)
+  - `{repo}`: `OWNER/REPO` の `REPO` 部分
   - `{timestamp}`: `date -u +%Y%m%dT%H%M%SZ` の出力
 
 明示的に持たない引数:
@@ -72,15 +72,15 @@ REVIEW.md を読むのは `compose-review` のレビュアー (LLM) で、null �
 
 スクリプトの絶対パスは **本 SKILL.md と同じディレクトリの `scripts/collect-signals.sh`** で解決する。skill 起動時に渡される SKILL.md の絶対パスから dirname を取って `<dirname>/scripts/collect-signals.sh` を組み立てれば、開発時 (`plugins/pr-review/skills/distill-pr-reviews/`)・`/plugin install` 後 (`~/.claude/plugins/cache/.../skills/distill-pr-reviews/`)・`apm install` 後 (`<consumer>/.claude/skills/distill-pr-reviews/`) のいずれの展開先でも一意に解決できる。
 
-caller から渡された入力は **環境変数として透過的にスクリプトへ転送する**。スクリプト側で正規化 (`OWNER` / `REPO` 自動推定、`SINCE` / `UNTIL` 計算、`OUTPUT_DIR` 確定) を行うので、本 step では caller 入力をそのまま env に詰めて呼ぶ。
+caller から渡された入力を環境変数としてスクリプトに渡し、渡されなかったキーは下の例から省く (値の中の `'` は `'\''` にする。既定値と、`OWNER` / `REPO` の自動推定、`SINCE` / `UNTIL` の計算、`OUTPUT_DIR` の確定はスクリプトが行う)。
 
 ```bash
-OWNER="${OWNER:-}" REPO="${REPO:-}" \
-SINCE="${SINCE:-}" UNTIL="${UNTIL:-}" DAYS="${DAYS:-7}" \
-MAX_PRS="${MAX_PRS:-100}" MAX_BUGFIX_DIFFS="${MAX_BUGFIX_DIFFS:-30}" \
-FILTER_AUTHOR="${FILTER_AUTHOR:-}" FILTER_LABEL="${FILTER_LABEL:-}" \
-INCLUDE_AI_AUTHORED="${INCLUDE_AI_AUTHORED:-true}" \
-OUTPUT_DIR="${OUTPUT_DIR:-}" \
+OWNER='<OWNER>' REPO='<REPO>' \
+SINCE='<SINCE>' UNTIL='<UNTIL>' DAYS='<DAYS>' \
+MAX_PRS='<MAX_PRS>' MAX_BUGFIX_DIFFS='<MAX_BUGFIX_DIFFS>' \
+FILTER_AUTHOR='<FILTER_AUTHOR>' FILTER_LABEL='<FILTER_LABEL>' \
+INCLUDE_AI_AUTHORED='<INCLUDE_AI_AUTHORED>' \
+OUTPUT_DIR='<OUTPUT_DIR>' \
   bash "<SKILL.md と同じディレクトリ>/scripts/collect-signals.sh"
 ```
 
@@ -166,19 +166,19 @@ OUTPUT_DIR="${OUTPUT_DIR:-}" \
   - `author_replied_affirmative`: 同一スレッドの後続コメントのうち `author_login == PR.author` のものが **肯定キーワード (`fixed` / `対応` / `修正` / `反映` / `確かに` / `その通り` / `done` / `addressed`) を body に含み、かつ否定キーワード (`対応しません` / `対応しない` / `対応せず` / `修正しません` / `修正しない` / `修正せず` / `反映しません` / `反映しない` / `反映せず` / `現状維持` / `不採用` / `不要です` / `wontfix` / `wont fix` / `not addressed` / `not fixed`) を body に含まない** か。否定キーワードは「動詞 + 否定形」または慣用句で十分な長さを持たせ、肯定キーワード (`対応` 等) との部分文字列ぶつかりと、肯定文脈で偶発的に出現する語 (例: `そのまま` 単独) との衝突を回避する。残る誤検出は許容 (Phase C の AI が body 全文を見て最終判断)
   - `severity_label`: body 内の `[must]` / `[should]` / `[nit]` / `[question]` / `[pre_existing]` を正規表現で抽出 (**body の引用行 (`> ` で始まる行) を除いた残りに対する最初のマッチを採用する仕様**、なければ `null`)。引用行を除外することで他コメントの再掲や post-pr-review マーカー直後の引用 quote で誤って severity を拾うのを防ぐ。AI 自動投稿マーカー `> **[AI 自動投稿]**` 自体は capture group の選択肢に無いため自然に skip される。body 内に複数のラベルが書かれているケース (例:「これは本来 `[must]` レベルだが本 PR では `[should]` に留める」) では最初に出てきたラベルが拾われるため、Phase C の AI は判定根拠に severity を使う際に body 全文も読んで矛盾検知すること
   - `is_ai_authored`: コメント本体の `is_ai_authored` フラグをそのまま転記
-  - `author_type`: コメント本体の `author_type` (`User` / `Bot` / `Unknown`) をそのまま転記。`is_ai_authored=false` でも `author_type=Bot` なら「post-pr-review 以外の bot 経由 (例: GitHub App として登録された PR レビュー bot)」のシグナル。User account 運用の AI レビュー bot (gemini-code-assist 等) は `User` 側に分類されるため、Phase C の AI が author_login の文字列パターン (例: `*-code-assist`, `*-reviewer`, `copilot-*` 等) で補完判定する
+  - `author_type`: コメント本体の `author_type` (`User` / `Bot` / `Unknown`) をそのまま転記。`is_ai_authored=false` でも `author_type=Bot` なら「post-pr-review 以外の bot 経由 (例: GitHub App として登録された PR レビュー bot)」のシグナル。User account で運用される AI レビュー bot は `User` になるため、Phase C の AI が author_login の文字列パターン (例: `*-code-assist`, `*-reviewer`, `copilot-*` 等) で補完判定する
   - `reply_count`: スレッド内コメント数 - 1
   - `comment_length`: body の文字数
   - `same_file_in_pr`: 同じ PR 内で **別 thread** に同じ `path` への指摘があるか (boolean)。同一 thread 内の reply は 1 指摘として 1 回だけカウントする (各 thread の冒頭コメントの `path` のみを集計対象にする)
 
-  `signals` やコメントオブジェクトに上記・スキーマ以外のキーがあっても (古い版のスクリプトで生成した `signals.json` / `prs.json` に残る `reactions` / `reactions_positive` / `reactions_negative` 等)、Phase C の判定には使わない。
+  `signals` やコメントオブジェクトにスキーマ以外のキーがあっても、Phase C の判定には使わない。
 
   クラスタリング (PR をまたいだ類似指摘の検出) は Phase C で AI が行うため、本 step では行わない。
 
 #### スクリプト出力の取り扱い
 
-- 中間ファイル (`_existing_review_md.json` / `_existing_review_md.err` (取得失敗時のみ) / `_pr_list.json` / `_pr_data.jsonl` / `prs.json`) は `${OUTPUT_DIR}` に残す。Phase C で AI が判定をやり直したい場合の入力として再利用できる。
-- 後段 (Step 2) で AI が読むのは `signals.json` のみ。中間ファイルは AI からは触らない。
+- 中間ファイル (`_existing_review_md.json` / `_existing_review_md.err` (取得失敗時のみ) / `_pr_list.json` / `_pr_data.jsonl` / `prs.json`) は、人が収集結果を調べられるように `${OUTPUT_DIR}` に残す。
+- 後段 (Step 2) で AI が読むのは、判定をやり直すときも含めて `signals.json` のみ。`signals.json` は `prs.json` の内容をすべて含むので、中間ファイルには触らない。
 - 0 PR の場合の `signals.json` は `meta.pr_count = 0` / `prs: []` の空状態。Step 2 / Step 3 で「該当なし」分岐に倒す。
 
 ### Step 2. AI による採否判定 (Phase C)
@@ -203,7 +203,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-}" \
    5. **固有化できない `general` は重要度を下げ、`accept` にしない**。上から順に決める:
       - 先に他の理由で `reject` が決まるもの (手順 3 の再利用不能 / 判断軸 3 の `[pre_existing]` と答えの無い `[question]` / 判断軸 4 の `INCLUDE_AI_AUTHORED=false`) はそれに従い、`[汎用観点]` は付けない (降格件数に数えない)。判断軸 4 の「reject 寄り」のような加減点はこれに含まない。
       - `project` か `general` か判断に迷う場合と、出典が途中までしか無く固有の文脈の有無を断定できない場合 (`bugfix_diff_truncated=true` 等) は `hold` (判断軸 10)。`reason` には判断を保留した理由を書く。
-      - 取り込まれた出典が 3 PR 以上あるクラスタは `hold` (このリポジトリで繰り返し破られている弱点の可能性があり、人間なら固有の文脈を補えることがあるため)。取り込まれたとみなすのは、レビューコメント由来なら判断軸 2 の強いシグナル (`thread_resolved=true` かつ `file_changed_after_comment=true`) か `author_replied_affirmative=true`、`source=bugfix-diff` なら修正がマージされていること自体。ただし `general` と判定した `[nit]` (typo・名前や文の分かりやすさ・好み寄りの書き方など。規約になりうる種類の nit は、複数の人間のレビュアーが同じ指摘をしていれば判断軸 3 で `project` になり、1 人のレビュアーだけが繰り返していれば 1 つ前の箇条の判断に迷う場合で `hold` になるので、ここには来ない) は、繰り返されていても `reject` (固有の文脈を足しようが無く、保留に積むとノイズになるため)。
+      - 取り込まれた出典が 3 PR 以上あるクラスタは `hold` (このリポジトリで繰り返し破られている弱点の可能性があり、人間なら固有の文脈を補えることがあるため)。取り込まれたとみなすのは、レビューコメント由来なら判断軸 2 の強いシグナル (`thread_resolved=true` かつ `file_changed_after_comment=true`) か `author_replied_affirmative=true`、`source=bugfix-diff` なら修正がマージされていること自体。ただし `general` と判定した `[nit]` は、繰り返されていても `reject` (固有の文脈を足しようが無く、保留に積むとノイズになるため)。
       - それ以外は `reject` (どれも取り込まれていない繰り返しは、bot が同じ指摘を出し続けて無視されただけの可能性がある)。
       - この手順で `hold` / `reject` にしたものは、すべて `reason` の先頭に `[汎用観点]` を付ける (他のフラグと併記するときも常に先頭に置く。proposals.md の「汎用観点として降格」の件数はこのフラグで数える)。判断軸 2〜8 の `accept` 寄り / `hold` 寄りの規則 (取り込みシグナル不明 → `hold`、重複可能性 → `hold` 等) は適用しない (判断軸 6 の `[既存方針と重複可能性]` は、判定を変えずに `[汎用観点]` の後ろへ併記してよい)。`[汎用観点]` の `hold` は配置先を付けず (判断軸 9-6)、`proposal_text` は一般原則のまま書く (2-2)。
 
@@ -216,7 +216,9 @@ OUTPUT_DIR="${OUTPUT_DIR:-}" \
 
 3. **severity**
    - `[must]` / `[should]`: 採用優先。
-   - `[nit]` / `[question]`: `general` なら判断軸 1 の降格に従う。命名・用語・ディレクトリ構成などの **このリポジトリの規約** を示す `project` の nit は、REVIEW.md が無いとレビュアーが守らせられない知識なので、severity が低いことだけを理由に棄却せず、他の判断軸と同じ基準で評価する。ただし **個人の好みは規約ではない**: 規約として扱うのは、命名・用語・ディレクトリ構成のように、どちらを選んでもよいがリポジトリ内で揃える必要がある **規約になりうる種類の nit** で、出典が規約・合意に言及している (「このリポジトリでは X に統一している」等) か、複数の人間のレビュアーが同じ指摘をしている場合だけ (AI / bot のレビューは人数に数えない。人の合意を示さないため)。typo や、名前・文の分かりやすさのような nit は、指摘したレビュアーの人数にかかわらず `general`。どちらの種類か迷う nit (ログメッセージの言い回し等) は、判断に迷う場合として扱う。規約になりうる種類でも、1 人のレビュアーが 1 回付けただけの好み寄りの nit は `general`、1 人のレビュアーだけが複数 PR で繰り返している nit は規約か好みかを決められないので判断に迷う場合として扱う (どちらも判断軸 1 の手順 5)。question は、スレッドの返信で設計意図・不変条件が明かされた場合だけ、明かされた内容を判断軸 1 で評価する (このリポジトリ固有の知識なら `project`、一般論なら `general`)。問うだけで答えが無い question は、提案文を推測で書くことになるので棄却。
+   - `[nit]` / `[question]`: severity が低いことだけを理由に棄却せず、判断軸 1 に従って決める。
+     - nit をこのリポジトリの規約 (`project`) とみなすのは、どちらを選んでもよいがリポジトリ内で揃える必要がある事柄 (命名・用語・ディレクトリ構成等) で、出典が規約・合意に言及しているか、複数の人間のレビュアーが同じ指摘をしている場合 (AI / bot は人の合意を示さないので数えない)。この種の事柄でも、1 人のレビュアーだけが複数 PR で繰り返しているものは判断に迷う場合として扱い、1 人が 1 回付けただけの好み寄りのものは `general`。この種の事柄かどうか迷うものも、判断に迷う場合として扱う。typo や、名前・文の分かりやすさは、人数や回数にかかわらず `general`。
+     - question は、返信で明かされた設計意図・不変条件を評価する。答えが無ければ、提案文が推測になるので棄却する。
    - `[pre_existing]`: 棄却 (本 PR の指針というより別 issue 化推奨)。
    - severity ラベルなし: body の内容から severity を推定 (推定ラベルは `severity_suggestion` に明示)。
 
@@ -255,7 +257,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-}" \
     2. **起点 = 最長共通ディレクトリ (LCD)**: 出典が単一ファイルならそのファイルのディレクトリ。root 直下のファイル (`README.md` / `package.json` 等) を含むなら LCD は root。
     3. **ルールの適用範囲まで上げる**: LCD から、そのルールが実際に成立する範囲 (パッケージ / アプリ / 機能領域の境界) まで祖先方向へ上げる。ツリー構造は `signals.json` 全 PR の `files` から推定してよい。リポジトリ全体で成立するルール (リポジトリ共通の規約・用語、パッケージ横断のアーキテクチャ制約、コミット / PR 規約等) だけを root に置く (一般的な観点は判断軸 1 で採用しないので、言語非依存であることは root に置く理由にならない)。`[汎用観点]` の `hold` には配置先を付けない (6 参照)。**迷ったらディレクトリ側に倒す** (分割が方針。root に積むと無関係なパッケージにまで効いてしまう)。
     4. **既存 `REVIEW.md` へ寄せる**: 3 で決めたディレクトリ D から root へ辿り、`meta.existing_review_md_paths` に含まれる **最も近い祖先** (D 自身を含む) の `REVIEW.md` を探す。見つかったファイルの担当範囲全体でもそのルールが成立するならそこを配置先にし (`target_is_new=false`)、成立しない (既存が広すぎる) / 既存が D より深い位置にしか無い場合は D に新規ファイルを提案する (`target_is_new=true`)。既存に寄せるのは、新規ファイルの乱立と祖先 `REVIEW.md` 数の無駄な増加を避けるため。
-       - `existing_review_md_paths=null` (取得失敗) のとき、および **`meta` に当該キー自体が無いとき** (本機能より前に生成した `signals.json` を再判定に使った場合) は 4 を丸ごとスキップし、全件 `target_is_new=null` にした上で proposals.md 冒頭にその旨を 1 行明記する。**キーの不在を「空配列 = 既存 REVIEW.md なし」と解釈してはならない** (実在するファイルと重複する新規提案になるため)。
+       - `existing_review_md_paths=null` (取得失敗) のとき、および **`meta` に当該キー自体が無いとき** は 4 を丸ごとスキップし、全件 `target_is_new=null` にした上で proposals.md 冒頭にその旨を 1 行明記する。**キーの不在を「空配列 = 既存 REVIEW.md なし」と解釈してはならない** (実在するファイルと重複する新規提案になるため)。
        - `existing_review_md_truncated=true` のときも proposals.md 冒頭に 1 行明記する (既存ファイルの取りこぼしで `target_is_new=true` が過剰に付く可能性がある)。
        - **root (`REVIEW.md`) を新規で提案する場合は要注意**: `compose-review` Step 3 は root の共通方針を `REVIEW.md` → `AGENTS.md` → `.claude/CLAUDE.md` → `CLAUDE.md` の優先順で **最初に見つかった 1 つだけ** 読む。root に `REVIEW.md` が無いリポジトリで新規作成すると、それまで読まれていた `AGENTS.md` / `CLAUDE.md` の方針とエスカレーション基準が丸ごと shadowing されて無言で失効する。したがって `target_review_md=REVIEW.md` かつ **`target_is_new` が `false` 以外 (`true` / `null`)** の配置先が 1 つでもあれば、**proposals.md 冒頭と caller 報告に「root に REVIEW.md を新規作成すると既存の AGENTS.md / CLAUDE.md が読まれなくなるため、後続フローで既存 root 方針の移植を検討すること」を 1 行明記する** (本 skill は root 4 候補の有無を知らないため、警告に留めて判断は後続フローに委ねる)。root の既存 `REVIEW.md` への追記 (`target_is_new=false`) ならこの問題は起きない。
     5. **制約**: `target_review_md` は **`..` を含まず、絶対パスでもない root 相対パスで、末尾が `REVIEW.md`** でなければならない (出典パスは過去 PR のレビューコメント由来 = 第三者が書ける値なので、そのまま Step 3.5 の書き出し先に流すと `${OUTPUT_DIR}` の外に出られる)。`node_modules/` / `vendor/` 配下も配置先にしない (`compose-review` が読まないため)。**これらの条件を満たさない候補は、その proposal を `hold` に落とし `target_review_md=null` にする** (`reason` に「配置先パスが制約を満たさないため保留」と明記)。root (`REVIEW.md`) に倒してはならない — 制約違反は入力が信用できないことの証拠なのに、root 昇格は 9-3「迷ったらディレクトリ側」に逆行し、root に既存 `REVIEW.md` が無いリポジトリでは `target_is_new=true` になって 9-4 が警告している `AGENTS.md` / `CLAUDE.md` の shadowing を自ら誘発する (不正な入力ほどリポジトリ全体に効く配置先へ昇格してしまう)。判断軸 10「迷ったら `hold`」とも揃う。1 proposal = 1 配置先。クラスタの出典が無関係な top-level (`apps/web` と `apps/api` 等) にまたがる場合、ルールが両方でだけ成立するなら共通祖先 (`apps/REVIEW.md`)、リポジトリ全体で成立するなら root にする。配置先が分かれるべき内容なら **proposal を分割する**。
@@ -314,7 +316,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-}" \
 2. 「保留」セクションは個別判断 (採用 / 棄却 / 文面修正の上で採用 のどれにするか)。採用する場合の配置先候補も各項目に併記してある。`[汎用観点]` 付きの保留は、このリポジトリで繰り返し破られている一般原則か、固有性を判断しきれなかったもの (どちらかは `reason` に書いてある)。採用するなら出典を読み、どのモジュールで・なぜ破られるかという固有の文脈を足して書き、配置先もその文脈が成立する範囲で決める (一般原則のまま書いてもレビュアーの指摘はほぼ変わらない)
 3. 「棄却」セクションは記録のみ。同じ指摘が次回も繰り返し棄却されないよう判断履歴として残す
 
-中間ファイル `prs.json` / `signals.json` は再判定時の入力として ${OUTPUT_DIR} に残してある。
+`signals.json` (再判定に使う) と、`prs.json` などの中間ファイルは ${OUTPUT_DIR} に残してある。
 
 ---
 
