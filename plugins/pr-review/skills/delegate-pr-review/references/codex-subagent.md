@@ -68,11 +68,11 @@ GitHub MCP は実際に利用可能な機能・schema を確認する。
 
 保存した `B_AGENT_ID` の最終結果だけを入口にする。途中の進捗・任意のメッセージを成功通知として扱わない。PR・依頼 ID・ラウンド・SHA が保存状態と一致し、[結果 schema](result.schema.json) に適合することを確認する。ファイルだけを受け取った場合も、登録した B が完了してそのパスを返したことを確認する。
 
-PR の webhook とアプリの PR モニタの通知は、[SKILL.md](../SKILL.md)「PR のイベント通知の扱い」に従う。成功通知の代用にしない。
+PR の webhook とアプリの PR モニタの通知は、[SKILL.md](../SKILL.md)「PR のイベント通知の扱い」に従う。成功通知の代用にしない。判断待ちの間に指摘のスレッドへ届いた返信は、「検証と対応」1 の、再開を依頼されたときと同じに扱う。
 
 ### 検証と対応
 
-1. `failed` / `stale` / `unknown`、JSON 不正、依頼識別情報の不一致、B の異常終了なら、原因を保存して報告する。B の失敗 status は `STATUS` に引き継ぎ、JSON 不正・識別不一致は `failed`、投稿や起動の成否不明は `unknown` にする。不一致の `REASON` には期待値と受信値を残す。修正・push・返信・自動再試行はしない。B がまだ動いているなら結果未確定として起動済み ID を保持し、2 体目を起動しない。再開を依頼されたら、まず同じ依頼 ID の投稿済み Review を `find-review.sh` で探す。`found` なら、対象 SHA が変わっていても 3 から続ける (新しい依頼に進むと、その Review の指摘が残るため)。`not_found` で対象 SHA が変わっていれば、旧 B の終了を確認してから、保存した旧 `REQUEST_ID` と状態 JSON のパスで自分のロックを解放する。解放できなければ状態を保持して停止する。解放後に古いラウンドを閉じ、新しい依頼 ID と SHA で始める。
+1. `failed` / `stale` / `unknown`、JSON 不正、依頼識別情報の不一致、B の異常終了なら、原因を保存して報告する。B の失敗 status は `STATUS` に引き継ぎ、JSON 不正・識別不一致は `failed`、投稿や起動の成否不明は `unknown` にする。不一致の `REASON` には期待値と受信値を残す。修正・push・返信・自動再試行はしない。B がまだ動いているなら結果未確定として起動済み ID を保持し、2 体目を起動しない。再開を依頼されたら、旧 B の終了を確認してから、同じ依頼 ID の投稿済み Review を `find-review.sh` で探す。`found` なら、対象 SHA が変わっていても 3 から続ける (新しい依頼に進むと、その Review の指摘が残るため)。`not_found` で対象 SHA が変わっているか、`conflict` でユーザーが改めてレビューを指示したなら、保存した旧 `REQUEST_ID` と状態 JSON のパスで自分のロックを解放する。解放できなければ状態を保持して停止する。解放後に古いラウンドを閉じ、新しい依頼 ID と SHA で始める。
 2. `posted` なら [共通の対応手順](respond-to-review.md) の Step 1 を行う。`found` でないか、`review.id` が結果の `review_id` と、または `review.commit_id` が `HEAD_SHA` と違えば、`STATUS=unknown` と理由を保存し、対応せず報告して停止する。
 3. `STATUS=responding` を保存し、共通の対応手順の Step 2〜5 を行う。
 4. 対応を終えたら、PR の現 head が Review の `commit_id` から進んでいて `ROUND < MAX_REVIEW_ROUNDS` の場合だけ、保存した状態を完了にしたうえで自分のロックを解放し、`ROUND` を `1` 増やす。増やした値を次のラウンドの状態に保存し、新しい現 head・依頼 ID・B で Phase 1 を繰り返す。それ以外は、指摘ゼロ・返信のみ・上限到達のいずれでも `STATUS=completed` として終える。処理途中やユーザーの判断待ちで中断するときは `STATUS=responding` のままにし、B も再起動しない。

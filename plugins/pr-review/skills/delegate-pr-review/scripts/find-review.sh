@@ -18,6 +18,7 @@
 #   reason : conflict の内訳 (それ以外は null)
 #   以下は found のときだけ付く。
 #   review            : {id, url, commit_id, head_moved, body}。head_moved は PR の現 head が commit_id と違うか
+#   pr_open           : PR が open か (マージ済み・クローズ済みなら false)
 #   duplicates[]      : 選んだ Review と同じ投稿者の、残りの Review の URL
 #   escalate          : AI-REVIEW-ESCALATE 行が escalate=1 か
 #   external_degraded : AI-REVIEW-EXTERNAL 行から、縮退していないと確かめられなければ true (行が無い / 未知の mode を含む)
@@ -130,6 +131,7 @@ jq -n \
      duplicates: $match[0].duplicates,
      escalate: (($r.body | values("AI-REVIEW-ESCALATE") | .escalate) == "1"),
      external_degraded: ((($external.mode == "agent" or $external.mode == "external") and $external.verify_degraded != "true") | not),
+     pr_open: ($pr[0].state == "open"),
      findings: [$open[] | .id as $id | {id, path, line: (.line // .original_line), body,
                   replies: [$replies[] | select(.in_reply_to_id == $id) | {login: .user.login, author_association, body}]}],
      replied: (($findings | length) - ($open | length)),

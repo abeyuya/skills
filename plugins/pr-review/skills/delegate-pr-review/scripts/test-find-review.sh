@@ -60,7 +60,7 @@ body() { # body <request id> [<機械可読行を足す文字列>] [<総括>]
 reset() {
   rm -f "$FIXTURE/fail"
   echo '{"login":"me"}' > "$FIXTURE/user"
-  echo "{\"head\":{\"sha\":\"$HEAD\"}}" > "$FIXTURE/pr"
+  echo "{\"state\":\"open\",\"head\":{\"sha\":\"$HEAD\"}}" > "$FIXTURE/pr"
   echo '[]' > "$FIXTURE/reviews"
   echo '[]' > "$FIXTURE/comments"
 }
@@ -92,6 +92,9 @@ expect "指摘の場所と本文を返す" 0 '.findings == [{id: 22, path: "src/
 expect "総括を返す" 0 '.review.body | contains("本文")'
 expect "件数の合計と指摘の件数の差を missing_inline で返す" 0 '.missing_inline == 2'
 expect "head が同じなら head_moved は偽" 0 '.review.head_moved | not'
+expect "PR が open なら pr_open は真" 0 '.pr_open'
+echo "{\"state\":\"closed\",\"head\":{\"sha\":\"$HEAD\"}}" > "$FIXTURE/pr"
+expect "PR が閉じていれば pr_open は偽" 0 '.status == "found" and (.pr_open | not)'
 expect "行が無ければ escalate は偽、外部レビューは縮退とみなす" 0 '(.escalate | not) and .external_degraded'
 
 reset
@@ -134,6 +137,9 @@ expect "他人が写したマーカーは特定を妨げない" 0 '.status == "f
 reset
 { jq -n '[range(100) | {id: (. + 1000), user: {login: "you"}, state: "COMMENTED", commit_id: "x", html_url: "", body: null}]'; put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")"; cat "$FIXTURE/reviews"; } | jq -s add > "$T/many" && mv "$T/many" "$FIXTURE/reviews"
 expect "2 ページ目の Review も探す (body が null でも落ちない)" 0 '.status == "found" and .review.id == 2'
+put comments "$(comment 20 2 null me '[must] a')" "$(comment 21 2 null me '[should] b')" "$(comment 40 4 20 me '<!-- delegate-pr-review:reply -->')"
+jq '[range(100) | {id: (. + 1000), user: {login: "you"}, pull_request_review_id: 1, body: null}] + .' "$FIXTURE/comments" > "$T/many" && mv "$T/many" "$FIXTURE/comments"
+expect "2 ページ目の指摘と返信も読む" 0 '[.findings[].id] == [21] and .replied == 1'
 echo 'reviews:2' > "$FIXTURE/fail"
 expect "途中のページの失敗を not_found にしない" 1 ''
 echo 'comments:1' > "$FIXTURE/fail"

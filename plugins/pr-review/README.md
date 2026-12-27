@@ -70,7 +70,7 @@ permissions:
 - **checkout は必須**。無いと差分を取れずエラーで止まる。`fetch-depth: 0` も付ける (浅い clone では共通祖先が無いことがあり、履歴の取り直しに時間がかかる)。
 - レビューのたびに `git fetch` するので、private リポジトリでは git の認証情報も要る。`actions/checkout` の `persist-credentials` は既定の `true` のままにする。
 - **`Bash(bash '/home/runner/.claude/plugins/*)` と二重引用符の版**は、同梱スクリプトの実行に使う。許可規則は引用符も含めて文字列で照合されるので両方を並べる。パスは GitHub ホストランナーのもので、`HOME` が違う self-hosted ランナーでは書き換える。`Bash(bash:*)` は任意のコマンドを許すことになるので使わない。
-- **`Bash(sed -E:*)`** は remote URL と ref 名の抽出に使う。`sed` は書き込みやコマンド実行もでき、前方一致では引数まで制限できない。外したいときは `OWNER` / `REPO` / `BASE_BRANCH` を prompt で明示すれば抽出が不要になる。
+- **`Bash(sed -E:*)`** は remote URL と ref 名の抽出に使う。`sed` は書き込みやコマンド実行もでき、前方一致では引数まで制限できない。外したいときは `OWNER` / `REPO` を prompt で明示する (差分は `origin` ではなく `https://github.com/...` から取るようになる)。
 - PR 本体へのコメントは投稿しないので `issues: write` は要らない (`claude-code-action` 側の要件で求められることはある)。
 
 ### Claude Code のクラウドセッション
@@ -166,7 +166,7 @@ Review の本文には、次の行が HTML コメントで入る。書式・パ�
 |---|---|---|
 | `AI-REVIEW-RESULT` | 常に | ラベル別の指摘件数。required status check に使える |
 | `AI-REVIEW-EXTERNAL` | `run-pr-review` では常に | 外部レビュー (下記) が縮退していないか |
-| `AI-REVIEW-ESCALATE` | エスカレーションが要ると判定した回だけ | レビュアーの追加 |
+| `AI-REVIEW-ESCALATE` | `run-pr-review` では、エスカレーションが要ると判定した回だけ | レビュアーの追加。行の有無ではなく `escalate=1` で判断する |
 
 件数だけでなく、Review の `commit_id` が PR の現在の head と一致するかも確かめる。
 
