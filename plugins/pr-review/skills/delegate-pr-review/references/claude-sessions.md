@@ -54,7 +54,7 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
 
 ### Step 1. 前提と対象 PR を確定する
 
-どこかで停止したときは、B を起動せずに理由を報告する。
+どこかで停止したときは、B を起動せずに理由を報告する。この会話に同じ PR の状態があれば 5 から始め、1〜4 は B を起動するときだけ行う (投稿済みの Review への対応には、B を起動する条件が要らないため)。
 
 1. A がサブエージェントの中で本 skill を実行しているなら停止する。
 2. 経路を決める。`echo "depth=${CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH-unset}"` でネスト上限を読む (`unset` か空なら既定の 3、2 以上の整数ならその値、それ以外は 1 とみなす)。上から順に、最初に当てはまるものにする。
@@ -64,7 +64,7 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
    - どれにも当たらない → 停止する
 3. クラウド経路では、自セッションを `get_session` (`session_id` を省略) で引く。`session_context.permission_mode` が `auto` か `bypassPermissions` でなければ停止する。自セッションの ID を `A_SESSION_ID` とする。
 4. `OWNER` / `REPO` / `PR_NUMBER` を確定し、[SKILL.md](../SKILL.md)「依頼と Review の対応付け」の起動前の確認を行う。
-5. この会話に同じ PR の状態があれば、次のとおり扱う (記録した `ROUTE` を使い、2 の結果より優先する)。
+5. この会話に同じ PR の状態があれば、次のとおり扱う (経路は、2 で決め直さずに記録した `ROUTE` を使う)。
    - `STATUS=completed` → 新しい委譲として、`ROUND=1` と新しい `REQUEST_ID` で B を起動する (Phase 1 Step 2)。
    - B がまだ動いている → レビュー中と伝えて終える。止まっているなら、そう伝えれば続きを行うことを添える。ユーザーが既にそう言っていれば、動いていないものとして扱う。
      - クラウド経路: `get_session` で B を 1 回引き (`B_ID` が不明なら、Step 2 で付ける title を `list_sessions` で探す)、`status_bucket` が `working` を含む (大文字小文字は区別しない) とき。
@@ -167,8 +167,9 @@ PR の webhook やアプリの PR モニタの通知では始めない ([SKILL.m
 それ以外は `STATUS=failed` にし、次を報告して終える。既に `failed` で、伝えることが増えていなければ、繰り返し報告しない。B は片付けない (原因を調べるのに B の会話が要るため)。
 
 - 届いた内容 (`reason`、通知の内容) と、`find-review.sh` の `reason` かエラー
-- `done` が届いたのに `not_found` なら、B の `run-pr-review` が `DELEGATION_ID` を扱えない古い版の可能性がある。B が知らせた ID の Review の URL を添え、対応するかをユーザーに確認する
-- 一時的な理由なら再開の提案。再開の指示を受けたら Phase 1 Step 1 から行う。再開しても同じ結果になる理由 (plugin が見つからない、`run-pr-review` が古く `DELEGATION_ID` だけの指定を受け付けない等) なら、原因と直し方
+- `done` が届いたのに `not_found` なら、B の `run-pr-review` が `DELEGATION_ID` を扱えない古い版の可能性がある。B が知らせた ID の Review の URL を添え、対応するかをユーザーに確認する。対応するなら、`gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews/<ID>/comments` で指摘を読み、共通の対応手順の Step 2 の checkout の確認と Step 3〜5 を行う
+- 2 回目以降のラウンドなら、前のラウンドまでの「最後の報告」の内容
+- 一時的な理由なら再開の提案。再開の指示を受けたら Phase 1 Step 1 から行う。再開しても同じ結果になる理由 (plugin が見つからない、`run-pr-review` が古く `DELEGATION_ID` だけの指定を受け付けない、前の B が GitHub MCP で投稿しかけた下書きの Review が残っている等) なら、原因と直し方
 
 ### Step 2. 指摘に対応する
 
@@ -179,5 +180,5 @@ PR の webhook やアプリの PR モニタの通知では始めない ([SKILL.m
 上から順に、最初に当てはまるものを行う。
 
 - ユーザーの判断待ちの指摘がある: `STATUS=responding` のまま、判断してほしいことを報告して終える。答えが届いたら、この Phase の Step 1 から続ける。
-- `ROUND < MAX_REVIEW_ROUNDS` で、PR の現 head が Review の `commit_id` から進んでいる: `ROUND` を 1 増やし、新しい `REQUEST_ID` で Phase 1 Step 2〜3 を行う。起動できなければ、下の最後の報告にその理由を添える。
+- PR が open で、`ROUND < MAX_REVIEW_ROUNDS` であり、PR の現 head が Review の `commit_id` から進んでいる: `ROUND` を 1 増やし、新しい `REQUEST_ID` で Phase 1 Step 2〜3 を行う。起動できなければ、下の最後の報告にその理由を添える。
 - それ以外: `STATUS=completed` にし、共通の対応手順「最後の報告」の内容を報告する。
