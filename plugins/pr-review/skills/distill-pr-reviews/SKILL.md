@@ -177,8 +177,8 @@ OUTPUT_DIR="${OUTPUT_DIR:-}" \
 
 #### スクリプト出力の取り扱い
 
-- 中間ファイル (`_existing_review_md.json` / `_existing_review_md.err` (取得失敗時のみ) / `_pr_list.json` / `_pr_data.jsonl` / `prs.json`) は `${OUTPUT_DIR}` に残す。Phase C で AI が判定をやり直したい場合の入力として再利用できる。
-- 後段 (Step 2) で AI が読むのは `signals.json` のみ。中間ファイルは AI からは触らない。
+- 中間ファイル (`_existing_review_md.json` / `_existing_review_md.err` (取得失敗時のみ) / `_pr_list.json` / `_pr_data.jsonl` / `prs.json`) は、人が収集結果を調べられるように `${OUTPUT_DIR}` に残す。
+- 後段 (Step 2) で AI が読むのは `signals.json` のみ。判定をやり直すときも同じ (`prs.json` の内容をすべて含む)。中間ファイルは AI からは触らない。
 - 0 PR の場合の `signals.json` は `meta.pr_count = 0` / `prs: []` の空状態。Step 2 / Step 3 で「該当なし」分岐に倒す。
 
 ### Step 2. AI による採否判定 (Phase C)
@@ -314,7 +314,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-}" \
 2. 「保留」セクションは個別判断 (採用 / 棄却 / 文面修正の上で採用 のどれにするか)。採用する場合の配置先候補も各項目に併記してある。`[汎用観点]` 付きの保留は、このリポジトリで繰り返し破られている一般原則か、固有性を判断しきれなかったもの (どちらかは `reason` に書いてある)。採用するなら出典を読み、どのモジュールで・なぜ破られるかという固有の文脈を足して書き、配置先もその文脈が成立する範囲で決める (一般原則のまま書いてもレビュアーの指摘はほぼ変わらない)
 3. 「棄却」セクションは記録のみ。同じ指摘が次回も繰り返し棄却されないよう判断履歴として残す
 
-中間ファイル `prs.json` / `signals.json` は再判定時の入力として ${OUTPUT_DIR} に残してある。
+再判定には `signals.json` を使う (`prs.json` の内容をすべて含む)。`prs.json` などの中間ファイルも ${OUTPUT_DIR} に残してある。
 
 ---
 
