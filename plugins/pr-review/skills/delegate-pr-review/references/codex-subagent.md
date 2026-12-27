@@ -8,7 +8,7 @@ A が B の最終結果を待ち、同じターンで指摘への対応まで進
 - `REVIEW_MODEL` は省略時に A のモデルを使う。モデル ID は起動引数に必ず明示する。A のモデルを確定できなければ、利用可能なモデルから選んで ID と選択理由を報告する。指定モデルが使えなければ黙って変更せず停止する。
 - `REVIEW_EFFORT` は既定 `medium`。対応する起動引数があれば明示する。指定できなければ「要求値・実効値不明」と報告し、設定したとは書かない。
 - GitHub 認証と、B から読める `run-pr-review`、`compose-review`、`post-pr-review`、`resolve-pr-threads` が必要。パスは読み込んだ skill の実体から解決する。古いインストール版を誤って選ばないよう、B には今回使う `run-pr-review/SKILL.md` の絶対パスを渡す。
-- A は Review ごとの指摘一覧を取得できることを確かめる。例: `gh api --paginate repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/reviews/<ID>/comments`。権限を検証する前に B を起動しない。
+- A と B で `gh api` が GitHub の REST API を呼べることを確かめる (`gh api repos/<OWNER>/<REPO>/pulls/<PR_NUMBER> --jq .html_url` と `gh api user --jq .login`)。Review の特定と返信に使う。確かめる前に B を起動しない。
 
 Codex に `Skill` ツールが無い場合は、指定された `SKILL.md` を読み現在コンテキストで手順を実行する。相対参照・補助スクリプトはその実体の場所を基準にする。`Read` / `Write` / `Bash` / `Grep` 等はホストの読み書き・コマンド・検索ツールを使う。GitHub MCP は実際の機能・schema を確認し、Claude 固有の名前やモデルは移植しない。この読み替えを B にも渡す。
 
@@ -55,10 +55,10 @@ GitHub MCP は実際に利用可能な機能・schema を確認する。
 ### B が行うこと
 
 1. 指定パスの `run-pr-review` を読む。`EXPECTED_HEAD_SHA` と `DELEGATION_ID` の入力に対応していなければ `failed` を返す。スキルが無い・ツール不足・権限拒否の場合も同じ。依頼された PR 以外のレビューを開始しない。
-2. PR の Review を全ページ取得し、本文の独立した 1 行が `<!-- delegate-pr-review:request=<DELEGATION_ID> -->` に一致する Review を探す。正確な識別子を使い、同じ author / 同じ head / 近い投稿時刻だけでは選ばない。
-   - 一致が 1 件あり、認証ユーザー・`commit_id=EXPECTED_HEAD_SHA`・`state=COMMENTED`・先頭の AI マーカーと `AI-REVIEW-RESULT` 行を確認できる: 再投稿せず、その ID で `posted` を返す。
-   - 複数一致・未 submit・帰属や SHA 不一致・一覧を完全に読めない: `unknown` を返す。既存 Review を削除・上書きしない。
-   - 一致なし: API の現 head と `EXPECTED_HEAD_SHA` を照合する。異なれば投稿せず `stale` を返す。
+2. この依頼の Review が投稿済みでないかを `<DELEGATE_SKILL のディレクトリ>/scripts/find-review.sh` で確かめる (`REQUEST_ID` に `DELEGATION_ID` を渡す。使い方は [共通の対応手順](respond-to-review.md) Step 1)。既存 Review を削除・上書きしない。
+   - `found` で `review.commit_id` が `EXPECTED_HEAD_SHA`: 再投稿せず、その ID で `posted` を返す。
+   - `not_found` で `reason` が「依頼マーカーを持つ Review が無い」: API の現 head と `EXPECTED_HEAD_SHA` を照合し、同じなら 3 に進む。異なれば投稿せず `stale` を返す。
+   - それ以外 (複数・投稿者や state や SHA の不一致・スクリプトの失敗): `unknown` を返す。
 3. `run-pr-review` に対象 PR、`EXPECTED_HEAD_SHA`、`DELEGATION_ID` と `REVIEW_OPTIONS` を渡し、投稿・過去スレッド整理・報告まで現在コンテキストで実行する。`MAX_INLINE_COMMENTS=unlimited` を渡す。`compose-review` が一時ファイルを書いても途中で応答を終えない。
 4. 投稿レスポンスの Review ID、または手順 2 と同じ正確な識別子で Review ID を確定する。投稿成功後に resolve が失敗しても、Review の存在を検証できれば `posted` とし、`reason` に残作業を書く。投稿の成否や ID が不明なら `unknown`。投稿済みかもしれない状態を「未投稿」として再試行しない。
 5. [結果 schema](result.schema.json) に従って JSON を返す。`head_sha` は依頼された SHA。`posted` 以外は `review_id=null` とし、`reason` に実際の失敗理由を書く。指摘ゼロと失敗を混同しない。B の最終応答を返すだけでよく、A への別チャット送信や新規チャット作成は行わない。
@@ -69,16 +69,16 @@ GitHub MCP は実際に利用可能な機能・schema を確認する。
 
 保存した `B_AGENT_ID` の最終結果だけを入口にする。途中の進捗・任意のメッセージを成功通知として扱わない。PR・依頼 ID・ラウンド・SHA が保存状態と一致し、[結果 schema](result.schema.json) に適合することを確認する。ファイルだけを受け取った場合も、登録した B が完了してそのパスを返したことを確認する。
 
-委譲中の PR に届く、A と同じアカウントの AI Review・重要度ラベルで始まる指摘・AI の返信は、webhook とアプリの PR モニタの通常対応から外す。人や別アカウントの bot の指摘は通常どおり扱う。委譲終了後も、記録した依頼マーカー・対応済み Review ID・その指摘コメント ID・`<!-- delegate-pr-review:reply -->` 付きの自分の返信は通常対応から外す。失敗後の遅延イベントも成功通知の代用にしない。
+PR の webhook とアプリの PR モニタの通知は、[SKILL.md](../SKILL.md)「PR のイベント通知の扱い」に従う。成功通知の代用にしない。
 
 ### 検証と対応
 
 1. `failed` / `stale` / `unknown`、JSON 不正、依頼識別情報の不一致、B の異常終了なら、`ACTIVE=false` と原因を保存して報告する。B の失敗 status は `STATUS` に引き継ぎ、JSON 不正・識別不一致は `failed`、投稿や起動の成否不明は `unknown` にする。不一致の `REASON` には期待値と受信値を残す。修正・push・返信・自動再試行はしない。B がまだ動いているなら結果未確定として起動済み ID を保持し、2 体目を起動しない。再開を依頼されたら、まず同じ依頼 ID の投稿済み Review を確認する。対象 SHA が変わった場合は、旧 B の終了と投稿済み Review の照合を確認してから、保存した旧 `REQUEST_ID` と状態 JSON のパスで自分のロックを解放する。解放できなければ状態を保持して停止する。解放後に古いラウンドを閉じ、新しい依頼 ID と SHA で始める。
-2. `posted` の Review を GitHub から読み、対象 PR・認証ユーザー・`state=COMMENTED`・AI マーカーとヘッダ内の `AI-REVIEW-RESULT`・依頼マーカー・`commit_id=HEAD_SHA` を検証する。違えば対応を止める。対応済み ID なら再処理しない。
-3. Review ID を指定して、その Review に属する指摘コメントを全ページ取得する。取得できなければ対応済みにせず停止する。指摘 ID とスレッドを突き合わせ、resolve 済みと自分の返信マーカー付きのものを除く。サマリの指摘件数が取得件数より多ければ、省略された指摘がある旨を報告する。エスカレーション行があれば人の確認が必要と報告する。
-4. API の現 head を再取得する。`HEAD_SHA` と異なれば `stale` として停止する。古い行番号で自動修正・返信しない。検証がすべて済んだら Review ID と指摘ごとの進捗を保存し、[共通の対応手順](respond-to-review.md) の Step 3〜5 を行う。途中で中断したときは、実際の commit と投稿済み返信を照合して未完了分だけ続ける。
+2. `posted` なら [共通の対応手順](respond-to-review.md) の Step 1 を行う。`found` でないか、`review.id` が結果の `review_id` と、または `review.commit_id` が `HEAD_SHA` と違えば、対応せず停止する。対応済み ID なら再処理しない。
+3. `review.head_moved` が真なら `stale` として停止する。古い行番号で自動修正・返信しない。
+4. Review ID と指摘ごとの進捗を保存し、共通の対応手順の Step 2〜5 を行う。途中で中断したときは、実際の commit を照合して Step 1 からやり直す (返信済みの指摘は `replied` で除かれる)。ただし、中断前に自分で push した回は 3 の `stale` を適用しない。
 5. 指摘への対応を終えた Review ID を `HANDLED_REVIEW_IDS` に追加し、`PROCESSING_REVIEW_ID` を空にする。push 済みかつ `ROUND < MAX_REVIEW_ROUNDS` の場合だけ、保存した状態を完了にしたうえで自分のロックを解放し、`ROUND` を `1` 増やす。増やした値を次のラウンドの状態に保存し、新しい現 head・依頼 ID・B で Phase 1 を繰り返す。それ以外は、指摘ゼロ・返信のみ・上限到達のいずれでも `ACTIVE=false / STATUS=completed` として終える。処理途中やユーザーの判断待ちで中断するときは `STATUS=responding` と進捗を保ち、対応済みにせず B も再起動しない。
 
 B の作業終了を確認し、正常完了したら `python3 <この skill>/scripts/review-lock.py release --pr <PR> --request-id <REQUEST_ID> --state-path <状態JSONの絶対パス>` で自分のロックを解放する。所有者が違う場合は解放せず報告する。A がこの依頼用に作成した `REVIEW_ROOT` だけを削除し、状態 JSON は残す。失敗・判断待ち・再開待ちではロックと隔離領域を状態とともに保持する。
 
-最後に、修正した commit、返信のみの指摘、判断待ち、失敗した返信、未 resolve 件数、要求したモデル・effort と実効値の確認可否を報告する。失敗や結果不明を自動再レビューの理由にしない。
+最後に、共通の対応手順「最後の報告」の内容を報告する。失敗や結果不明を自動再レビューの理由にしない。

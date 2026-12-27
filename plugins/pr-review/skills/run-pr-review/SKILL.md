@@ -15,8 +15,8 @@ PR レビュー一式 (PR 情報取得 → `compose-review` でレビュー本�
 - `MAX_INLINE_COMMENTS`: インライン指摘の総数上限。正の整数または `unlimited`。`compose-review` にそのまま転送する。
 - `THREAD_RESOLVE_SCOPE`: `resolve-pr-threads` に渡す resolve 範囲。`all` / `own` / `none`。省略時は `all`。
 - `SELF_LOGIN` (任意, `THREAD_RESOLVE_SCOPE=own` 時): 自身を判定するための `author.login`。caller が判明していれば渡す。Step 5 で `resolve-pr-threads` に転送される。
-- `EXPECTED_HEAD_SHA` (任意): 委譲元が確定したレビュー対象の 40 桁小文字 hex SHA。指定時は Step 2 と投稿直前に API の現 head と照合する。不一致なら投稿・resolve をせず停止する。
-- `DELEGATION_ID` (任意): 委譲依頼の小文字 UUID (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)。指定時は `post-pr-review` が Review 本文に識別マーカーを付ける。`EXPECTED_HEAD_SHA` と組にして渡す。2 つの形式と組は最初に検証し、不正な形式や片方だけの指定はエラー停止する。両方未指定なら従来の手順を使う。
+- `EXPECTED_HEAD_SHA` (任意): レビュー対象を固定する 40 桁小文字 hex SHA。指定時は Step 2 と投稿直前に API の現 head と照合する。不一致なら投稿・resolve をせず停止する。
+- `DELEGATION_ID` (任意): 委譲依頼の小文字 UUID (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)。指定時は `post-pr-review` が Review 本文に識別マーカーを付ける。`EXPECTED_HEAD_SHA` とは独立で、片方だけでも渡せる。2 つの形式は最初に検証し、不正ならエラー停止する。
 
 ## 手順
 
@@ -49,7 +49,7 @@ gh api graphql \
 
 優先順は gh → MCP → gh-rest。gh-rest を最後にするのは、resolve ができない分だけ gh / MCP より機能が欠けるため。MCP があるなら、gh の REST が通っていても MCP を選ぶ。
 
-クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`/repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` 等) を案内するが、本 skill 群はこれを使わない (gh-rest でも使わない。理由は README「GitHub アクセスチャネル」)。GraphQL probe が失敗したら 2 / 3 / 4 に従う。
+クラウドセッションの GraphQL 403 の応答本文は、代わりに CCR 専用の REST ルート (`/repos/{owner}/{repo}/pulls/{n}/ccr/review_threads` 等) を案内するが、本 skill 群はこれを使わない (gh-rest でも使わない)。公開ドキュメントが無く仕様が予告なく変わりうるうえ、スレッドの node ID・コメントの author・本文を返さないので、`resolve-pr-threads` の判定には REST で引き直して突き合わせる別手順が要る。resolve は過去の指摘を畳む後片付けで、見送ってもレビューの投稿は止まらない。GraphQL probe が失敗したら 2 / 3 / 4 に従う。
 
 gh と MCP は**対等な正規チャネル** (MCP は劣化代替ではない)。GitHub Actions では通常 gh だけが (REST・GraphQL とも) 使え、クラウドセッションでは gh が REST 限定なので MCP だけが全 step を通せる。だからどちらか一方に決め打ちしない。gh-rest は、そのどちらも使えないときに、resolve 以外を通すための縮退チャネル。確定した `CHANNEL` は Step 4 (`post-pr-review`) / Step 5 (`resolve-pr-threads`) にもそのまま転送し、skill 間で判定をブレさせない。
 

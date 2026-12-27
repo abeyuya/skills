@@ -1,6 +1,23 @@
-# 確認済み Review への対応
+# Review への対応
 
-対象 Review と指摘コメントの帰属を検証した A が読む。B はこの手順を実行しない。
+A が、経路ごとの Phase 2 から読む。B はこの手順を実行しない。
+
+GitHub の読み書きは `gh api` (REST) だけで行う。GraphQL が使えない環境でも同じ手順で動かすため。
+
+### Step 1. Review を特定する
+
+```bash
+bash '<この skill のディレクトリ>/scripts/find-review.sh' OWNER=<OWNER> REPO=<REPO> PR_NUMBER=<PR_NUMBER> REQUEST_ID=<REQUEST_ID>
+```
+
+出力の `status` が `found` なら Step 2 に進む。それ以外と、スクリプトが 0 以外で終わった回は、対応せずに経路の「失敗したとき」に従う。
+
+### Step 2. 指摘を読む
+
+対象は `findings[]` のうち `replied` が偽のもの。中断した対応を再開するときも、Step 1 からやり直せば残りだけが対象になる。
+
+- `review.head_moved` が真 (B のレビュー中に push した等) なら、指摘の行番号がずれている前提で現在のコードを読む。
+- 次は最後の報告に含める: `escalate` が真 (人のレビューが必要と判定された。目立つように伝える) / `external.degraded` が真 (B の外部レビューが縮退した) / `missing_inline` が 1 以上 (件数の上限で省略され、GitHub 上に内容が無い指摘がある)。
 
 ### Step 3. 指摘ごとに対応を決める
 
@@ -23,13 +40,23 @@
 
 ### Step 5. スレッドに返信する
 
-push を終えてから、対象スレッドすべてに返信する (返信の中で push 済みの commit を示せるようにするため)。
+push を終えてから、対象の指摘すべてに返信する (返信の中で push 済みの commit を示せるようにするため)。
+
+```bash
+gh api -X POST repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/comments/<findings[].id>/replies -F body=@<本文のファイル>
+```
 
 - 修正したもの: 修正した commit の SHA と、どう直したかを書く。
 - 修正しないもの: 理由を書く。
-- 先頭で AI による投稿であることを明示する。ユーザーの指示 (CLAUDE.md 等) に返信の書式があればそれに従う。
-- 本文の末尾に `<!-- delegate-pr-review:reply -->` を入れる。Step 2-5 で A の返信を見分けるのに使う (B の `resolve-pr-threads` の返信も同じアカウント・AI 投稿の明示付きなので、それだけでは区別できない)。
-- 返信の呼び方 (数値 comment ID の取り方を含む) は `resolve-pr-threads` Step 1 / Step 3-2 に従う。ただし Step 1 の「返信と resolve の手段を先に確かめる」は、resolve をしない A には当てはまらない (返信ツールがあれば返信する)。`CHANNEL=gh-rest` では `resolve-pr-threads` が Step 0 で終わるので、それに代えて REST の `gh api -X POST repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/comments/<先頭コメントの ID>/replies -F body=@<本文のファイル>` で返信する (先頭コメントの ID は Phase 2 Step 2-5 で取った `id`)。
-- 返信に失敗したスレッドは、最後の報告に含める (次のラウンドの対象は新しい Review の指摘だけなので、ここで報告しないと残ったままになる)。
+- 先頭行で `[AI 自動投稿]` と明示する。ユーザーの指示 (CLAUDE.md 等) に返信の書式があればそれに従う。
+- 本文に `<!-- delegate-pr-review:reply -->` を独立した行で入れる。Step 1 のスクリプトが `replied` を決めるのに使う (B の `resolve-pr-threads` の返信も同じアカウントの AI 投稿なので、それだけでは区別できない)。
 
-A はスレッドを resolve しない。修正が指摘どおりかの確認は、再レビュー時に B の `run-pr-review` が `resolve-pr-threads` で行うか、人が行う (B が `CHANNEL=gh-rest` で動いた回は resolve が見送られるので、人が行う)。A が自分の修正を自分で resolve すると、委譲で避けたかった「実装した側だけの判断」で指摘が閉じてしまう。
+A はスレッドを resolve しない。修正が指摘どおりかの確認は、再レビュー時に B の `resolve-pr-threads` が行うか、人が行う。A が自分の修正を自分で resolve すると、委譲で避けたかった「実装した側だけの判断」で指摘が閉じてしまう。
+
+## 最後の報告
+
+- 修正した指摘 (commit SHA) / 返信だけにした指摘とその理由 / ユーザーの判断待ちの指摘
+- 返信に失敗した指摘 (次のラウンドの対象は新しい Review の指摘だけなので、ここで伝えないと残ったままになる)
+- 修正したが未 resolve のスレッドの件数。会話の resolve を必須にしているリポジトリでは、人が resolve するか再レビューを依頼するまでマージできない (B が gh の REST しか使えない環境では、再レビューでも resolve は見送られる)
+- Step 2 で挙げたもの
+- B に指定したモデルと effort。ホストが実際の値を返していればそれも書く。引数が使えずに省いた場合はその旨

@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# find-review.sh のテスト。GitHub の代わりに fixture を返す偽の gh を PATH の先頭に置いて実行する。
+#
+# 使い方: bash plugins/pr-review/skills/delegate-pr-review/scripts/test-find-review.sh
+# 依存: bash (3.2 以上) / jq。ネットワークには出ない。
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+FIND="$HERE/find-review.sh"
+T=$(mktemp -d "${TMPDIR:-/tmp}/find-review-test-XXXXXX")
+trap 'rm -rf "$T"' EXIT
+export TMPDIR="$T/tmp" FIXTURE="$T/fixture"
+mkdir -p "$TMPDIR" "$FIXTURE" "$T/bin"
+
+cat > "$T/bin/gh" <<'GH'
+#!/usr/bin/env bash
+# `gh api <path>`: reviews / comments は fixture の配列を per_page=100 で切り出す。それ以外は 1 ファイルを返す。
+[ "$1" = api ] && [ $# -eq 2 ] || { echo "unexpected gh args: $*" >&2; exit 64; }
+path=${2%%\?*} page=${2##*page=}
+name=$(basename "$path")
+[ "$name" = 7 ] && name=pr
+if [ -f "$FIXTURE/fail" ] && [ "$(cat "$FIXTURE/fail")" = "$name:$page" ]; then
+  echo '{"message":"Server Error"}'; echo 'gh: Server Error (HTTP 502)' >&2; exit 1
+fi
+case $name in
+  reviews | comments) jq --argjson p "$page" '.[(($p - 1) * 100):($p * 100)]' "$FIXTURE/$name" ;;
+  user | pr) cat "$FIXTURE/$name" ;;
+  *) echo "unexpected path: $2" >&2; exit 64 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+PATH="$T/bin:$PATH"
+
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); echo "ok   - $1"; }
+ng() { FAIL=$((FAIL + 1)); echo "FAIL - $1"; [ $# -ge 2 ] && printf '       %s\n' "$2"; return 0; }
+
+ID=12345678-1234-4234-8234-123456789abc
+OTHER=99999999-9999-4999-8999-999999999999
+HEAD=$(printf 'a%.0s' $(seq 40))
+OLD=$(printf 'b%.0s' $(seq 40))
+
+# review <id> <login> <state> <commit> <body>
+review() {
+  jq -n --argjson id "$1" --arg login "$2" --arg state "$3" --arg commit "$4" --arg body "$5" \
+    '{id: $id, user: {login: $login}, state: $state, commit_id: $commit, html_url: "https://example.invalid/r/\($id)", body: $body}'
+}
+# comment <id> <review_id> <in_reply_to|null> <login> <body> [<line|null>]
+comment() {
+  jq -n --argjson id "$1" --argjson review "$2" --argjson reply "$3" --arg login "$4" --arg body "$5" --argjson line "${6:-10}" \
+    '{id: $id, pull_request_review_id: $review, user: {login: $login}, path: "src/a.ts", line: $line, original_line: 9, html_url: "https://example.invalid/c/\($id)", body: $body}
+     + (if $reply == null then {} else {in_reply_to_id: $reply} end)'
+}
+body() { # body <request id> [<機械可読行を足す文字列>] [<総括>]
+  printf '> **[AI 自動投稿]** 自動生成\n\n<!-- AI-REVIEW-RESULT: must=1 should=2 nit=0 question=0 pre_existing=0 other=0 -->\n%s\n---\n\n%s\n\n<!-- delegate-pr-review:request=%s -->' "${2:-}" "${3:-本文}" "$1"
+}
+reset() {
+  rm -f "$FIXTURE/fail"
+  echo '{"login":"me"}' > "$FIXTURE/user"
+  echo "{\"head\":{\"sha\":\"$HEAD\"}}" > "$FIXTURE/pr"
+  echo '[]' > "$FIXTURE/reviews"
+  echo '[]' > "$FIXTURE/comments"
+}
+put() { local name=$1; shift; printf '%s\n' "$@" | jq -s . > "$FIXTURE/$name"; }
+
+# expect <説明> <期待 exit> <jq 式 (真偽値。空なら stdout が空であること)> [<REQUEST_ID>]
+expect() {
+  local out got=0
+  out=$(bash "$FIND" OWNER=acme REPO=widget PR_NUMBER=7 REQUEST_ID="${4:-$ID}" 2>"$T/err") || got=$?
+  if [ "$got" != "$2" ]; then ng "$1" "exit $got (期待 $2): $(head -c 300 "$T/err")"; return 0; fi
+  if [ -z "$3" ]; then
+    [ -z "$out" ] && ok "$1" || ng "$1" "stdout が空でない: $out"
+  else
+    printf '%s' "$out" | jq -e "$3" >/dev/null && ok "$1" || ng "$1" "$3 => $(printf '%s' "$out" | jq -c .)"
+  fi
+}
+
+reset
+put reviews "$(review 1 me COMMENTED "$HEAD" "$(body "$OTHER")")" "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 me COMMENTED "$HEAD" '手で書いた Review')"
+put comments "$(comment 20 2 null me '[must] a')" "$(comment 21 2 null me '[should] b' null)" "$(comment 30 3 null me '[must] 別の Review')" \
+  "$(comment 40 4 20 me $'> [AI 自動投稿]\n直した\n<!-- delegate-pr-review:reply -->')" "$(comment 41 5 21 you '<!-- delegate-pr-review:reply -->')" "$(comment 42 6 21 me '人の返信')"
+expect "マーカーが一致する Review だけを選ぶ" 0 '.status == "found" and .review.id == 2 and .reason == null'
+expect "指摘はその Review の先頭コメントだけ" 0 '[.findings[].id] == [20, 21]'
+expect "replied は自分の返信マーカーだけで決まる" 0 '[.findings[].replied] == [true, false]'
+expect "line が無い指摘は original_line と outdated で返す" 0 '.findings[1] | .line == 9 and .outdated'
+expect "件数の合計との差を missing_inline で返す" 0 '.counts.must == 1 and .counts.should == 2 and .missing_inline == 1'
+expect "head が同じなら head_moved は偽" 0 '.review.head_moved | not'
+expect "機械可読行が無ければ escalate は偽、external は null" 0 '(.escalate | not) and .external == null'
+
+reset
+put reviews "$(review 2 me COMMENTED "$OLD" "$(body "$ID" $'<!-- AI-REVIEW-EXTERNAL: skill=scan-diff-findings mode=agent verify_degraded=false finders=5/5 findings=9 omitted=0 -->\n<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->\n')")"
+expect "escalate=1 と縮退なしの外部レビュー行を読む" 0 '.escalate and .external.mode == "agent" and (.external.degraded | not)'
+expect "commit_id が現 head と違えば head_moved は真" 0 '.review.head_moved'
+
+for line in 'skill=none mode=null verify_degraded=null' 'skill=x mode=inline verify_degraded=false' 'skill=x mode=partial verify_degraded=false' 'skill=x mode=empty verify_degraded=null' 'skill=x mode=agent verify_degraded=true'; do
+  put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" "<!-- AI-REVIEW-EXTERNAL: $line -->")")"
+  expect "縮退と判定する: $line" 0 '.external.degraded'
+done
+
+put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" '' $'例:\n<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->\n<!-- AI-REVIEW-EXTERNAL: skill=none mode=null verify_degraded=null -->')")"
+expect "総括に引用された機械可読行を拾わない" 0 '(.escalate | not) and .external == null'
+
+put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" | sed 's/$/\r/')")"
+expect "CRLF の本文でも特定できる" 0 '.status == "found" and .counts.should == 2'
+
+reset
+expect "Review が無ければ not_found" 0 '.status == "not_found" and (has("review") | not)'
+put reviews "$(review 2 me COMMENTED "$HEAD" "引用: \`<!-- delegate-pr-review:request=$ID -->\`")"
+expect "行の途中に引用されたマーカーは一致としない" 0 '.status == "not_found"'
+put reviews "$(review 2 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 me PENDING "$HEAD" "$(body "$ID")")"
+expect "別の投稿者や未 submit の Review は選ばず理由に出す" 0 '.status == "not_found" and (.reason | contains("2 (you / COMMENTED)") and contains("3 (me / PENDING)"))'
+put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 me COMMENTED "$HEAD" "$(body "$ID")")"
+expect "2 件以上なら ambiguous" 0 '.status == "ambiguous" and (.reason | contains("2, 3")) and (has("findings") | not)'
+
+reset
+{ jq -n '[range(100) | {id: (. + 1000), user: {login: "you"}, state: "COMMENTED", commit_id: "x", html_url: "", body: null}]'; put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")"; cat "$FIXTURE/reviews"; } | jq -s add > "$T/many" && mv "$T/many" "$FIXTURE/reviews"
+expect "2 ページ目の Review も探す (body が null でも落ちない)" 0 '.status == "found" and .review.id == 2'
+echo 'reviews:2' > "$FIXTURE/fail"
+expect "途中のページの失敗を not_found にしない" 1 ''
+echo 'comments:1' > "$FIXTURE/fail"
+expect "コメントの取得に失敗したら何も出さない" 1 ''
+
+reset
+expect "大文字の UUID は引数エラー" 2 '' "$(printf '%s' "$ID" | tr a-f A-F)"
+expect "空白だけの REQUEST_ID は引数エラー" 2 '' ' '
+
+[ -z "$(ls -A "$TMPDIR")" ] && ok "一時ファイルを残さない" || ng "一時ファイルを残さない" "$(ls -A "$TMPDIR")"
+
+echo "pass=$PASS fail=$FAIL"
+[ "$FAIL" -eq 0 ]
