@@ -66,10 +66,11 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
 4. `OWNER` / `REPO` / `PR_NUMBER` を確定し、[SKILL.md](../SKILL.md)「依頼と Review の対応付け」の起動前の確認を行う。
 5. この会話に同じ PR の状態があれば、次のとおり扱う (記録した `ROUTE` を使い、2 の結果より優先する)。
    - `STATUS=completed` → `ROUND` を 1 増やし、新しい `REQUEST_ID` で Step 2 に進む。ユーザーが明示的に呼び直したので、`MAX_REVIEW_ROUNDS` では止めない。
-   - それ以外 → 先に `find-review.sh` ([共通の対応手順](respond-to-review.md) Step 1) で Review を探す。B の知らせだけが失われていることがあるため。
+   - クラウド経路で B がまだ動いている → レビュー中と伝えて終える。`get_session` で B を 1 回引き (`B_ID` が不明なら、Step 2 で付ける title を `list_sessions` で探す)、`status_bucket` が `working` を含むとき。
+   - それ以外 → `find-review.sh` ([共通の対応手順](respond-to-review.md) Step 1) で Review を探す。B の知らせだけが失われていることがあるため。
      - `found` → `STATUS=responding` にし、Phase 2 Step 2 に進む (対応の途中なら、残りから再開することになる)。
-     - `not_found` で B がまだ動いている → レビュー中と伝えて終える。クラウド経路では `get_session` で B を 1 回引き (`B_ID` が不明なら、Step 2 で付ける title を `list_sessions` で探す)、`status_bucket` が `working` を含むとき。サブエージェント経路では A から確かめられないので、`waiting` なら動いているとみなし、止まっているならそう伝えればやり直すことを添える。
-     - `not_found` で B が動いていない (ユーザーが止まっていると明言した回を含む) → 同じ `ROUND` と `REQUEST_ID` で Step 2 に進む。クラウド経路では先に前の B をアーカイブする (遅れて投稿させないため)。
+     - `not_found` で、サブエージェント経路の `waiting` → レビュー中とみなして終える (A からは確かめられないため)。止まっているなら、そう伝えればやり直すことを添える。ユーザーが既にそう言っていれば、次の行に進む。
+     - `not_found` → 同じ `ROUND` と `REQUEST_ID` で Step 2 に進む。クラウド経路では先に前の B をアーカイブする (遅れて投稿させないため)。
      - `conflict` かスクリプトの失敗 → 内容を報告して終える。`conflict` は、ユーザーが改めてレビューを指示したら `completed` と同じに扱う。
 
    状態が無く、クラウド経路なら、Step 2 で付ける title のアーカイブされていないセッションを `list_sessions` で探す (PR の作成時刻より新しいものを `after_id` でページングする)。あれば別の会話が起動した B なので、起動せずにユーザーに確認する。
@@ -142,25 +143,19 @@ B の完了をポーリングで待たない (sleep / `send_later` / `ScheduleWa
 
 ### トリガー
 
-状態を記録した PR について、次のどれかが届いたら始める。どれも A を起こす合図で、結果は Step 1 で確かめる。
+状態を記録した PR について、**`B_ID` の B** (`B_ID` が不明なら、PR と round が一致する知らせの送り主) から、報告・完了通知 (サブエージェント経路)、`[delegate-pr-review:done]` / `[delegate-pr-review:failed]`・`<child-session-event>` (クラウド経路) のどれかが届いたら始める。
 
-- **`B_ID` の B** (`B_ID` が不明なら、PR と round が一致する知らせの送り主) からの、報告・完了通知 (サブエージェント経路) か、`[delegate-pr-review:done]` / `[delegate-pr-review:failed]`・`<child-session-event>` (クラウド経路)
-- 今のラウンドの `REQUEST_ID` のマーカーを含む Review か指摘の、webhook やアプリの PR モニタの通知 (B の知らせより先に届く。B が知らせずに終わったときは、これだけが届く)。前のラウンドのものなら何もしない
+- `STATUS` が `responding` / `completed` なら何もしない (1 回の依頼に、報告と完了通知が別々に届くことがあるため)。
+- B がまだ動いているなら、次の知らせを待つ。`<child-session-event>` では `get_session` で B を 1 回引き、`status_bucket` が `working` を含むとき。サブエージェント経路では、完了通知に、報告は別のメッセージで届くとだけあるとき。
+- それ以外は Step 1 に進む。`STATUS` が `failed` でも同じ (失敗と報告した後に B の知らせが届いた場合)。
 
-届いたら、上から順に、最初に当てはまるものを行う。
-
-- `STATUS` が `responding` / `completed` → 対応は始めない (1 回の依頼に複数の合図が届くため)。`done` なら、下の「B の片付け」だけを行う。
-- PR の通知 → Step 1 に進む。
-- B がまだ動いている → 次の知らせを待つ。`<child-session-event>` では `get_session` で B を 1 回引き、`status_bucket` が `working` を含むとき。サブエージェント経路では、完了通知に、報告は別のメッセージで届くとだけあるとき。
-- それ以外 → Step 1 に進む。`STATUS` が `failed` でも同じ (失敗と報告した後に B の知らせが届いた場合)。
-
-**B の片付け** (クラウド経路): `done` が届き、Review を特定できた B は `archive_session` でアーカイブする (ユーザーへの確認は不要。無い・失敗したときは再試行せず、最後の報告に書く)。`done` の前には行わない。B は投稿の後に、過去スレッドを整理しているため。
+PR の webhook やアプリの PR モニタの通知では始めない ([SKILL.md](../SKILL.md)「PR のイベント通知の扱い」)。Review の投稿後も、B は過去スレッドの整理を続けているため。
 
 ### Step 1. Review を特定する
 
 [共通の対応手順](respond-to-review.md) の Step 1 を行う。B の知らせが `failed` でも行う (投稿した後で失敗した場合に、Review を見落とさないため)。
 
-`found` なら `STATUS=responding` にする。先に失敗と報告していたら、それを取り消す旨を伝える。
+`found` なら `STATUS=responding` にする。先に失敗と報告していたら、それを取り消す旨を伝える。B が失敗を知らせていたら、その内容を最後の報告に含める。B は用済みなので、クラウド経路では `archive_session` でアーカイブする (ユーザーへの確認は不要。無い・失敗したときは再試行せず、最後の報告に書く)。
 
 それ以外は `STATUS=failed` にし、次を報告して終える。既に `failed` で、伝えることが増えていなければ、繰り返し報告しない。B はアーカイブしない (原因を調べるのに B の会話が要るため)。
 
@@ -177,5 +172,5 @@ B の完了をポーリングで待たない (sleep / `send_later` / `ScheduleWa
 上から順に、最初に当てはまるものを行う。
 
 - ユーザーの判断待ちの指摘がある: `STATUS=responding` のまま、判断してほしいことを報告して終える。答えが届いたら、この Phase の Step 1 から続ける。
-- `ROUND < MAX_REVIEW_ROUNDS` で、PR の現 head が Review の `commit_id` から進んでいる: `ROUND` を 1 増やし、新しい `REQUEST_ID` で Phase 1 Step 2〜3 を行う。前の B の知らせがまだなら、クラウド経路ではアーカイブしてから、サブエージェント経路では報告を待ってから起動する。起動できなければ、下の最後の報告にその理由を添える。
+- `ROUND < MAX_REVIEW_ROUNDS` で、PR の現 head が Review の `commit_id` から進んでいる: `ROUND` を 1 増やし、新しい `REQUEST_ID` で Phase 1 Step 2〜3 を行う。起動できなければ、下の最後の報告にその理由を添える。
 - それ以外: `STATUS=completed` にし、共通の対応手順「最後の報告」の内容を報告する。
