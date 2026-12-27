@@ -40,7 +40,7 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
 - `A_SESSION_ID`: A のセッション ID (クラウド経路だけ)
 - `ROUND`: 依頼中のレビューの回数 (1 始まり)
 - `REQUEST_ID`: そのラウンドの依頼の UUID ([SKILL.md](../SKILL.md)「依頼と Review の対応付け」)
-- `B_ID`: 最後に起動した B
+- `B_ID`: 最後に起動した B (起動できたか分からなかった回は不明)
 - `STATUS`:
 
 | 値 | 意味 |
@@ -48,7 +48,7 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
 | `waiting` | B を起動し、知らせを待っている |
 | `responding` | Review に対応している (ユーザーの判断待ちを含む) |
 | `completed` | 対応を終えた |
-| `failed` | Review を特定できず、報告して止めた |
+| `failed` | B を起動できなかったか、Review を特定できず、報告して止めた |
 
 ## Phase 1: B を起動する (PR 作成直後)
 
@@ -66,14 +66,14 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
 4. `OWNER` / `REPO` / `PR_NUMBER` を確定し、[SKILL.md](../SKILL.md)「依頼と Review の対応付け」の起動前の確認を行う。
 5. この会話に同じ PR の状態があれば、次のとおり扱う (記録した `ROUTE` を使い、2 の結果より優先する)。
    - `STATUS=completed` → `ROUND` を 1 増やし、新しい `REQUEST_ID` で Step 2 に進む。ユーザーが明示的に呼び直したので、`MAX_REVIEW_ROUNDS` では止めない。
-   - それ以外で B がまだ動いている → レビュー中と伝えて終える。クラウド経路では `get_session` で B を 1 回引き、`status_bucket` が `working` を含むとき。サブエージェント経路では A から確かめられないので、`waiting` なら動いているとみなす (ユーザーが止まっていると明言したときを除く)。
-   - それ以外 → Phase 2 Step 1 を行う (対応の途中なら残りから再開する)。`not_found` のときだけ、報告して終える代わりに、同じ `ROUND` と `REQUEST_ID` で下の Step 2 に進む。クラウド経路では先に前の B をアーカイブする (遅れて投稿させないため)。
+   - それ以外で B がまだ動いている → レビュー中と伝えて終える。クラウド経路では `get_session` で B を 1 回引き (`B_ID` が不明なら、Step 2 で付ける title を `list_sessions` で探す)、`status_bucket` が `working` を含むとき。サブエージェント経路では A から確かめられないので、`waiting` なら動いているとみなす (ユーザーが止まっていると明言したときを除く)。
+   - それ以外 → Phase 2 Step 1 を行う (対応の途中なら残りから再開する)。`not_found` のときだけ、報告して終える代わりに、同じ `ROUND` と `REQUEST_ID` で下の Step 2 に進む。クラウド経路では先に前の B をアーカイブする (遅れて投稿させないため)。`conflict` は、ユーザーが改めてレビューを指示したときだけ `completed` と同じに扱う。
 
    状態が無く、クラウド経路なら、Step 2 で付ける title のアーカイブされていないセッションを `list_sessions` で探す (PR の作成時刻より新しいものを `after_id` でページングする)。あれば別の会話が起動した B なので、起動せずにユーザーに確認する。
 
 ### Step 2. B を起動する
 
-初回は `ROUND=1` とし、`REQUEST_ID` を `uuidgen | tr 'A-F' 'a-f'` 等で作る。下の依頼文の `<...>` を埋めて `prompt` に渡す。
+初回は `ROUND=1` とし、`REQUEST_ID` を `uuidgen | tr 'A-F' 'a-f'` 等で作る。**起動する前に `STATUS=waiting` で状態を記録する** (起動できたか分からなくなっても、後から Review を探せるようにするため)。下の依頼文の `<...>` を埋めて `prompt` に渡す。
 
 ````text
 あなたは PR レビュー役です。依頼元 (この PR を実装した会話) の PR をレビューするためだけに起動されました。実装の経緯は渡していません。差分とプロジェクトの方針だけを見てレビューしてください。
@@ -127,11 +127,11 @@ B の worktree は A のリポジトリの中 (`.claude/worktrees/` 等) に作�
 - `extra_allowed_tools`: `Skill` / `Read` / `Glob` / `Grep`、`claude-code-remote` MCP の `send_message`、GitHub MCP があれば `run-pr-review` が使うツール (PR の一覧と読み取り・CI ログの取得・Review の投稿・スレッドへの返信と resolve)。MCP のツールは、A のツール一覧にある完全な名前 (`mcp__<サーバーの登録名>__<ツール名>`) で書く。`Bash` / `Write` / `Edit` / `Agent` は入れない (B はコードを変えないので、誤った編集や push を止める権限確認を残す)
 - `environment_id` / `permission_mode` は指定しない (A から引き継ぐ。`plan` にすると、承認待ちで止まる)
 
-返った ID を `B_ID` とする。起動できなかったら状態を変えずに理由を報告して終える。起動できたかが分からないときも、もう 1 体を起動しない。
+返った ID を `B_ID` として記録する。起動できなかったら `STATUS=failed` にし、理由を報告して終える。起動できたかが分からないときは、`waiting` のままその旨を報告し、もう 1 体を起動しない。
 
-### Step 3. 状態を記録し、ターンを終える
+### Step 3. 報告してターンを終える
 
-`STATUS=waiting` で状態を記録し、経路・B の ID・結果が届いたら対応する旨を 1〜2 行で報告して、ターンを終える。B の報告がその場で返った (foreground で動いた) ときは、ターンを終えずに Phase 2 に進む。
+経路・B の ID・結果が届いたら対応する旨を 1〜2 行で報告して、ターンを終える。B の報告がその場で返った (foreground で動いた) ときは、ターンを終えずに Phase 2 に進む。
 
 B の完了をポーリングで待たない (sleep / `send_later` / `ScheduleWakeup` / `get_session` や `list_events` の繰り返し / サブエージェントの出力の読み取り)。知らせか異常終了の通知が A を起こす。
 
@@ -139,7 +139,7 @@ B の完了をポーリングで待たない (sleep / `send_later` / `ScheduleWa
 
 ### トリガー
 
-状態を記録した PR の **`B_ID` の B** から、報告・完了通知 (サブエージェント経路)、`[delegate-pr-review:done]` / `[delegate-pr-review:failed]`・`<child-session-event>` (クラウド経路) のどれかが届いたら始める。
+状態を記録した PR について、**`B_ID` の B** (`B_ID` が不明なら、PR と round が一致する知らせの送り主) から、報告・完了通知 (サブエージェント経路)、`[delegate-pr-review:done]` / `[delegate-pr-review:failed]`・`<child-session-event>` (クラウド経路) のどれかが届いたら始める。
 
 - `STATUS` が `responding` / `completed` なら何もしない (1 回の依頼に、報告と完了通知が別々に届くことがあるため)。
 - B がまだ動いているなら、次の知らせを待つ。`<child-session-event>` では `get_session` で B を 1 回引き、`status_bucket` が `working` を含むとき。サブエージェント経路では、完了通知に、報告は別のメッセージで届くとだけあるとき。
@@ -165,5 +165,8 @@ PR の webhook やアプリの PR モニタの通知では始めない。[SKILL.
 
 ### Step 3. 再レビューを依頼するか、終える
 
-- `ROUND < MAX_REVIEW_ROUNDS` で、Step 2 で push した: `ROUND` を 1 増やし、新しい `REQUEST_ID` で Phase 1 Step 2〜3 を行う。起動できなければ `ROUND` を戻し、下と同じく終える。
+上から順に、最初に当てはまるものを行う。
+
+- ユーザーの判断待ちの指摘がある: `STATUS=responding` のまま、判断してほしいことを報告して終える。答えが届いたら、この Phase の Step 1 から続ける。
+- `ROUND < MAX_REVIEW_ROUNDS` で、PR の現 head が Review の `commit_id` から進んでいる: `ROUND` を 1 増やし、新しい `REQUEST_ID` で Phase 1 Step 2〜3 を行う。
 - それ以外: `STATUS=completed` にし、共通の対応手順「最後の報告」の内容を報告する。

@@ -84,6 +84,8 @@ put comments "$(comment 20 2 null me '[must] a')" "$(comment 21 2 null me '[shou
 expect "マーカーが一致する Review だけを選ぶ" 0 '.status == "found" and .review.id == 2 and .reason == null'
 expect "指摘はその Review の先頭コメントのうち、自分の返信マーカーが付いていないものだけ" 0 '[.findings[].id] == [21] and .replied == 1'
 expect "line が無い指摘は original_line で返す" 0 '.findings[0].line == 9'
+expect "指摘にはスレッドの返信を付ける" 0 '[.findings[0].replies[].login] == ["you", "me"] and .findings[0].replies[1].body == "人の返信"'
+expect "総括を返す" 0 '.review.body | contains("本文")'
 expect "件数の合計と指摘の件数 (返信済みを含む) の差を missing_inline で返す" 0 '.missing_inline == 1'
 expect "head が同じなら head_moved は偽" 0 '.review.head_moved | not'
 expect "行が無ければ escalate は偽、外部レビューは縮退とみなす" 0 '(.escalate | not) and .external_degraded'
@@ -111,11 +113,16 @@ reset
 expect "Review が無ければ not_found" 0 '.status == "not_found" and (has("review") | not)'
 put reviews "$(review 2 me COMMENTED "$HEAD" "引用: \`<!-- delegate-pr-review:request=$ID -->\`")"
 expect "行の途中に引用されたマーカーは一致としない" 0 '.status == "not_found"'
-put reviews "$(review 2 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 me PENDING "$HEAD" "$(body "$ID")")"
-expect "別の投稿者や未 submit の Review は選ばず理由に出す" 0 '.status == "conflict" and (.reason | contains("2 (you / COMMENTED)") and contains("3 (me / PENDING)"))'
-put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 me COMMENTED "$HEAD" "$(body "$ID")")"
-expect "2 件以上なら conflict" 0 '.status == "conflict" and (.reason | contains("2 (") and contains("3 (")) and (has("review") | not)'
-put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 you COMMENTED "$HEAD" "$(body "$ID")")"
+put reviews "$(review 2 mcp-user COMMENTED "$HEAD" "$(body "$ID")")"
+put comments "$(comment 20 2 null mcp-user '[must] a')" "$(comment 21 2 null mcp-user '[should] b')" "$(comment 40 4 20 me '<!-- delegate-pr-review:reply -->')"
+expect "別の認証で投稿された Review も 1 件だけなら選び、自分の返信を除く" 0 '.status == "found" and .review.id == 2 and [.findings[].id] == [21]'
+put reviews "$(review 2 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 other COMMENTED "$HEAD" "$(body "$ID")")"
+expect "別のアカウントのものが複数なら conflict" 0 '.status == "conflict" and (.reason | contains("2 (you / COMMENTED)") and contains("3 (other / COMMENTED)")) and (has("review") | not)'
+put reviews "$(review 3 me PENDING "$HEAD" "$(body "$ID")")"
+expect "submit されていない Review は conflict" 0 '.status == "conflict" and (.reason | contains("3 (me / PENDING)"))'
+put reviews "$(review 5 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 4 me COMMENTED "$HEAD" "$(body "$ID")")"
+expect "やり直しで 2 件になったら最初の 1 件を選ぶ" 0 '.status == "found" and .review.id == 4'
+put reviews "$(review 1 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")"
 expect "他人が写したマーカーは特定を妨げない" 0 '.status == "found" and .review.id == 2'
 
 reset

@@ -55,8 +55,8 @@ A は依頼ごとに小文字の UUID (`REQUEST_ID`) を作り、B の `run-pr-r
 
 B は A と同じ GitHub アカウントで投稿するので、webhook やアプリの PR モニタにも B の Review と指摘が届く。通知の本文が次のどちらかなら**何もしない**。委譲を終えた後も同じ。
 
-- `<!-- delegate-pr-review:` を含む (B の Review と指摘、A の返信)
-- 先頭行に `[AI 自動投稿]` を含む返信 (B の `resolve-pr-threads` の返信)
+- `<!-- delegate-pr-review:` を含む (B の Review と指摘、A の返信)。ただし `request=` の UUID がこの会話の依頼のものでなければ、別の会話の委譲なので、対応はせずに届いたことだけをユーザーに伝える
+- A と同じアカウントの返信で、先頭行に `[AI 自動投稿]` を含む (B の `resolve-pr-threads` の返信)
 
 B の Review には、選んだ経路の Phase 2 でだけ対応する。通知でも扱うと、同じ指摘に二重に修正・返信するため。
 
