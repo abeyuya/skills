@@ -19,7 +19,7 @@ A: 知らせを受けて Phase 2 → マーカーで Review を特定 → 検討
 | `B_ID` | agent ID | セッション ID (`session_` で始まる) |
 | B の知らせ | 最後の報告の 1 行目。報告は完了通知に載るか、別のメッセージ (hand-back) で届く。両方のこともある | `send_message` |
 | B の異常終了 | 完了通知 | `<child-session-event>` |
-| 用済みの B | 何もしない | `archive_session` でアーカイブ |
+| 用済みの B | まだ動いていれば止める | アーカイブする |
 
 起動も報告も Agent ツールで完結するサブエージェント経路を優先する。ただし B の `run-pr-review` は、外部レビュー (`scan-diff-findings`) で観点別のサブエージェントを起動する。B がサブエージェントだとそれは A から 2 階層目になるので、ネスト上限が 1 の環境では外部レビューが B のコンテキストでの逐次自己適用に縮退し、レビューの独立性と深さが落ちる。その環境では、B を最上位のセッションとして起動するクラウド経路を使う (執筆時点のクラウドセッションは上限が 1)。
 
@@ -65,12 +65,12 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
 3. クラウド経路では、自セッションを `get_session` (`session_id` を省略) で引く。`session_context.permission_mode` が `auto` か `bypassPermissions` でなければ停止する。自セッションの ID を `A_SESSION_ID` とする。
 4. `OWNER` / `REPO` / `PR_NUMBER` を確定し、[SKILL.md](../SKILL.md)「依頼と Review の対応付け」の起動前の確認を行う。
 5. この会話に同じ PR の状態があれば、次のとおり扱う (記録した `ROUTE` を使い、2 の結果より優先する)。
-   - `STATUS=completed` → `ROUND` を 1 増やし、新しい `REQUEST_ID` で Step 2 に進む。ユーザーが明示的に呼び直したので、`MAX_REVIEW_ROUNDS` では止めない。
+   - `STATUS=completed` → 新しい委譲として、`ROUND=1` と新しい `REQUEST_ID` で Step 2 に進む。
    - クラウド経路で B がまだ動いている → レビュー中と伝えて終える。`get_session` で B を 1 回引き (`B_ID` が不明なら、Step 2 で付ける title を `list_sessions` で探す)、`status_bucket` が `working` を含むとき。
    - それ以外 → `find-review.sh` ([共通の対応手順](respond-to-review.md) Step 1) で Review を探す。B の知らせだけが失われていることがあるため。
      - `found` → Phase 2 Step 1 の `found` と同じ処理をして、Step 2 に進む (対応の途中なら、残りから再開することになる)。
      - `not_found` で、サブエージェント経路の `waiting` → レビュー中とみなして終える (A からは確かめられないため)。止まっているなら、そう伝えればやり直すことを添える。ユーザーが既にそう言っていれば、次の行に進む。
-     - `not_found` → 同じ `ROUND` と `REQUEST_ID` で Step 2 に進む。クラウド経路では先に前の B をアーカイブする (遅れて投稿させないため)。
+     - `not_found` → 前の B を片付けてから (Phase 2「B の片付け」。遅れて投稿させないため)、同じ `ROUND` と `REQUEST_ID` で Step 2 に進む。
      - `conflict` かスクリプトの失敗 → 内容を報告して終える。`conflict` は、ユーザーが改めてレビューを指示したら `completed` と同じに扱う。
 
    状態が無く、クラウド経路なら、Step 2 で付ける title のアーカイブされていないセッションを `list_sessions` で探す (PR の作成時刻より新しいものを `after_id` でページングする)。あれば別の会話が起動した B なので、起動せずにユーザーに確認する。
@@ -149,15 +149,21 @@ B の完了をポーリングで待たない (sleep / `send_later` / `ScheduleWa
 - B がまだ動いているなら、次の知らせを待つ。`<child-session-event>` では `get_session` で B を 1 回引き、`status_bucket` が `working` を含むとき。サブエージェント経路では、完了通知に、報告は別のメッセージで届くとだけあるとき。
 - それ以外は Step 1 に進む。`STATUS` が `failed` でも同じ (失敗と報告した後に B の知らせが届いた場合)。
 
+やり直しで置き換えた前の B から `done` が届いたら、対応はせず、その 1 行をユーザーに伝える (別の Review が投稿されているため)。
+
 PR の webhook やアプリの PR モニタの通知では始めない ([SKILL.md](../SKILL.md)「PR のイベント通知の扱い」)。Review の投稿後も、B は過去スレッドの整理を続けているため。
+
+### B の片付け
+
+クラウド経路では `archive_session` でアーカイブし、サブエージェント経路ではまだ動いていれば `TaskStop` で止める。ユーザーへの確認は不要。ツールが無い・失敗したときは再試行せず、最後の報告に書く。
 
 ### Step 1. Review を特定する
 
 [共通の対応手順](respond-to-review.md) の Step 1 を行う。B の知らせが `failed` でも行う (投稿した後で失敗した場合に、Review を見落とさないため)。
 
-`found` なら `STATUS=responding` にする。先に失敗と報告していたら、それを取り消す旨を伝える。B が失敗を知らせていたら、その内容を最後の報告に含める。B は用済みなので、クラウド経路では `archive_session` でアーカイブする (ユーザーへの確認は不要。無い・失敗したときは再試行せず、最後の報告に書く)。
+`found` なら `STATUS=responding` にする。先に失敗と報告していたら、それを取り消す旨を伝える。B が失敗を知らせていたら、その内容を最後の報告に含める。B は用済みなので片付ける。
 
-それ以外は `STATUS=failed` にし、次を報告して終える。既に `failed` で、伝えることが増えていなければ、繰り返し報告しない。B はアーカイブしない (原因を調べるのに B の会話が要るため)。
+それ以外は `STATUS=failed` にし、次を報告して終える。既に `failed` で、伝えることが増えていなければ、繰り返し報告しない。B は片付けない (原因を調べるのに B の会話が要るため)。
 
 - 届いた内容 (`reason`、通知の内容) と、`find-review.sh` の `reason` かエラー
 - `done` が届いたのに `not_found` なら、B の `run-pr-review` が `DELEGATION_ID` を扱えない古い版の可能性がある。B が知らせた ID の Review の URL を添え、対応するかをユーザーに確認する
