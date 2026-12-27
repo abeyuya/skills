@@ -5,7 +5,7 @@
 #   bash find-review.sh OWNER=<owner> REPO=<repo> PR_NUMBER=<n> REQUEST_ID=<uuid>
 #
 # 対象は、本文に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` の独立した 1 行がある submit 済み (COMMENTED) の Review。
-#   - 自分のアカウントのものがあれば、そのうち最初に投稿されたものを選ぶ (やり直しで 2 件になっても 1 件に決める)。
+#   - 自分のアカウントのものがあれば、そのうち最初に投稿されたものを選ぶ (やり直しで 2 件になっても 1 件に決め、残りは duplicates で知らせる)。
 #   - 無ければ、別のアカウントのものが 1 件だけのときにそれを選ぶ (B が GitHub MCP など別の認証で投稿した場合)。
 # 投稿された Review の本文は誰でも読めるので、マーカーは後から写せる。自分のものを優先するのはそのため。
 #
@@ -16,9 +16,10 @@
 #   reason : conflict の内訳 (それ以外は null)
 #   以下は found のときだけ付く。
 #   review            : {id, url, commit_id, head_moved, body}。head_moved は PR の現 head が commit_id と違うか
+#   duplicates[]      : 選ばなかった自分の Review の URL
 #   escalate          : AI-REVIEW-ESCALATE 行が escalate=1 か
 #   external_degraded : AI-REVIEW-EXTERNAL 行から、縮退していないと確かめられなければ true (行が無い / 未知の mode を含む)
-#   findings[]        : まだ返信していない指摘 {id, path, line, body, replies: [{login, body}]}。
+#   findings[]        : まだ返信していない指摘 {id, path, line, body, replies: [{login, author_association, body}]}。
 #                       id はスレッドの先頭コメントの ID、replies はそのスレッドへの返信 (人の返答など)
 #   replied           : 返信済み (`<!-- delegate-pr-review:reply -->` を含む自分の返信がある) の指摘の件数
 #   missing_inline    : AI-REVIEW-RESULT 行の件数のうち、GitHub 上に無い指摘の件数 (件数の上限で省略された分)
@@ -88,8 +89,8 @@ jq -n \
   | [$marked[] | select(.state == "COMMENTED")] as $submitted
   | ([$submitted[] | select(.user.login == $me)] | sort_by(.id)) as $mine
   | if ($marked | length) == 0 then {status: "not_found", reason: null}
-    elif ($mine | length) > 0 then {status: "found", reason: null, review: $mine[0]}
-    elif ($submitted | length) == 1 then {status: "found", reason: null, review: $submitted[0]}
+    elif ($mine | length) > 0 then {status: "found", reason: null, review: $mine[0], duplicates: [$mine[1:][].html_url]}
+    elif ($submitted | length) == 1 then {status: "found", reason: null, review: $submitted[0], duplicates: []}
     else {status: "conflict", reason: ([$marked[] | "\(.id) (\(.user.login) / \(.state))"] | join(", "))}
     end' >"$WORK_DIR/match" || die "Review の特定に失敗"
 
@@ -122,10 +123,11 @@ jq -n \
   | [$findings[] | select(.id as $id | $replied | index($id) == null)] as $open
   | {status: "found", reason: null,
      review: {id: $r.id, url: $r.html_url, commit_id: $r.commit_id, head_moved: ($r.commit_id != $pr[0].head.sha), body: $r.body},
+     duplicates: $match[0].duplicates,
      escalate: (($r.body | values("AI-REVIEW-ESCALATE") | .escalate) == "1"),
      external_degraded: ((($external.mode == "agent" or $external.mode == "external") and $external.verify_degraded != "true") | not),
      findings: [$open[] | .id as $id | {id, path, line: (.line // .original_line), body,
-                  replies: [$replies[] | select(.in_reply_to_id == $id) | {login: .user.login, body}]}],
+                  replies: [$replies[] | select(.in_reply_to_id == $id) | {login: .user.login, author_association, body}]}],
      replied: (($findings | length) - ($open | length)),
      missing_inline: ([$total - ($findings | length), 0] | max)}
   ' >"$WORK_DIR/out" || die "Review の解析に失敗"

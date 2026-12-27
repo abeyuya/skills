@@ -87,7 +87,7 @@ claude plugin install pr-review --marketplace abeyuya/skills --scope user -y \
 
 ### Codex
 
-`skills/` 配下を、まとめて同じ版で配置する (skill どうしが、入力の契約と同梱スクリプトで依存し合うため)。`Skill` ツールが無い環境では、`SKILL.md` を読んで現在のコンテキストで実行する。
+`skills/` と `commands/` を、まとめて同じ版で配置する (skill どうしが、入力の契約と同梱スクリプトで依存し合うため。`commands/` のスタイルガイドも `compose-review` が読む)。`Skill` ツールが無い環境では、`SKILL.md` を読んで現在のコンテキストで実行する。
 
 ## GitHub へのアクセス
 
@@ -100,7 +100,7 @@ claude plugin install pr-review --marketplace abeyuya/skills --scope user -y \
 | `gh-rest` | MCP の無いクラウドセッション (gh の GraphQL が遮断される) | 過去スレッドの resolve を見送り、その旨を報告する |
 
 - クラウドセッションでは、gh も MCP も **セッションに追加したリポジトリにしか届かない**。対象のリポジトリを先に追加する。
-- `mcp` で許可設定を書くときは、接頭辞を付けた完全なツール名を並べる (例: `mcp__github__pull_request_read`)。使う操作は、PR の一覧と読み取り・CI ログの取得・Review の投稿・スレッドへの返信と resolve。名前はサーバーの登録名と版で変わるので、ツール一覧で確かめる。
+- `mcp` で許可設定を書くときは、接頭辞を付けた完全なツール名を並べる (例: `mcp__github__pull_request_read`)。使う操作は、PR の一覧と読み取り・CI ログの取得・Review の投稿 (pending review の作成と submit、コメントの追加)・スレッドへの返信と resolve。名前はサーバーの登録名と版で変わるので、ツール一覧で確かめる。
 - `distill-pr-reviews` は `gh` 専用で、クラウドセッションでは動かない。
 
 ## 設定
@@ -113,7 +113,7 @@ claude plugin install pr-review --marketplace abeyuya/skills --scope user -y \
 |---|---|---|---|
 | `OWNER` / `REPO` / `PR_NUMBER` | `run-pr-review` | origin と現在のブランチから決める | 対象 PR |
 | `MAX_INLINE_COMMENTS` | `run-pr-review` / `run-local-review` | `unlimited` | インライン指摘の上限。超えた分は件数だけ総括に載る |
-| `THREAD_RESOLVE_SCOPE` | `run-pr-review` | `all` | resolve の範囲。`all` / `own` (自分のスレッドだけ) / `none` |
+| `THREAD_RESOLVE_SCOPE` | `run-pr-review` | `all` | resolve の範囲。`all` / `own` (自分のスレッドだけ。Bot 以外で投稿するなら `SELF_LOGIN` に自分の login も渡す) / `none` |
 | `BASE_BRANCH` | `run-local-review` | default branch | 比較対象。fetch はしないので、最新と比べるなら `origin/main` のように書く |
 | `OUTPUT_PATH` | `run-local-review` | `/tmp/run-local-review/` 配下 | markdown の出力先 |
 
@@ -207,8 +207,8 @@ PR を作るたびに委譲するなら、全プロジェクト共通の指示 (
   委譲したレビュー用のサブエージェントの報告や完了通知、レビューセッションからの
   `[delegate-pr-review:done]` / `[delegate-pr-review:failed]`、
   またはレビューセッションについての `<child-session-event>` が届いたら、同じ skill の Phase 2 で対応する。
-- PR のイベント通知の本文に `<!-- delegate-pr-review:` があれば、通常の PR 監視では対応せず、
-  同じ skill の「PR のイベント通知の扱い」に従う。
+- 委譲した PR のイベント通知で、本文に `<!-- delegate-pr-review:` があるものと、同じアカウントの
+  `[AI 自動投稿]` で始まる返信は、通常の PR 監視では対応せず、同じ skill の「PR のイベント通知の扱い」に従う。
 ```
 
 2 つめは二重対応を防ぐためのもの。B の Review も、A が受け取る PR のイベント通知に含まれる。
@@ -221,7 +221,7 @@ PR を作るたびに委譲するなら、全プロジェクト共通の指示 (
 claude --plugin-dir plugins/pr-review
 ```
 
-セッション中に編集したら `/reload-plugins` で読み直す。別のブランチで足した skill が `Unknown skill: <name>` になるのも、同じ方法で直る。
+セッション中に編集したら `/reload-plugins` で読み直す。別のブランチで足した skill が `Unknown skill: <name>` になるのも、`--plugin-dir` で起動し直せば直る。
 
 呼び出しの構成は次のとおり。`run-pr-review` と `run-local-review` は `compose-review` を同じコンテキストで呼び、サブエージェントは末端でだけ使う。
 

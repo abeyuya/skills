@@ -28,7 +28,7 @@ description: 作成済み PR を実装履歴を渡さないレビュー役に委
 - `MAX_REVIEW_ROUNDS`: 自動レビュー回数の上限。正の整数。既定 `1` (1 回レビューして対応したら終わり)。上限を設けるのは、指摘 → 修正 → 新しい指摘 の往復が止まらなくなるのを防ぐため。
 - `REVIEW_MODEL`: B のモデル。既定は、Claude の経路では `opus`、Codex の経路では A のモデル。
 - `REVIEW_EFFORT`: B の effort。既定 `medium`。
-- `REVIEW_OPTIONS`: B の `run-pr-review` への追加入力 (例: `THREAD_RESOLVE_SCOPE=own`)。`MAX_INLINE_COMMENTS` による件数制限は指定しない。省略された指摘は GitHub 上に内容が残らず、A が対応できないため。
+- `REVIEW_OPTIONS`: B の `run-pr-review` への追加入力 (例: `THREAD_RESOLVE_SCOPE=none`)。`MAX_INLINE_COMMENTS` による件数制限は指定しない。省略された指摘は GitHub 上に内容が残らず、A が対応できないため。
 
 ## 依頼と Review の対応付け
 
@@ -53,11 +53,14 @@ A は依頼ごとに小文字の UUID (`REQUEST_ID`) を作り、B の `run-pr-r
 
 ## PR のイベント通知の扱い
 
-B は A と同じ GitHub アカウントで投稿するので、webhook やアプリの PR モニタにも B の Review と指摘が届く。通知の本文が次のどちらかなら**何もしない**。委譲を終えた後も同じ。
+webhook やアプリの PR モニタには、B の Review と指摘も届く。通常の PR 監視で扱うと同じ指摘に二重に修正・返信するので、本文で見分ける。委譲を終えた後も同じ。
 
-- `<!-- delegate-pr-review:` を含む (B の Review と指摘、A の返信)。ただし `request=` の UUID がこの会話の依頼のものでなければ、別の会話の委譲なので、対応はせずに届いたことだけをユーザーに伝える
-- A と同じアカウントの返信で、先頭行に `[AI 自動投稿]` を含む (B の `resolve-pr-threads` の返信)
+| 通知の本文 | 扱い |
+|---|---|
+| `<!-- delegate-pr-review:request=` の UUID がこの会話の依頼のもの | B の投稿。選んだ経路の Phase 2「トリガー」に従う |
+| 同じマーカーで、UUID がこの会話の依頼のものでない | 別の会話の委譲。対応せず、届いたことだけをユーザーに伝える |
+| `<!-- delegate-pr-review:reply -->` を含む | A の返信。何もしない |
+| A と同じアカウントの返信で、先頭行に `[AI 自動投稿]` を含む | B の `resolve-pr-threads` の返信。何もしない |
+| それ以外 | 通常の PR 監視で扱う。ただし `STATUS=responding` の間に、B の指摘のスレッドに人が返信したときは、Phase 2 で Review の特定から続ける (返信マーカーを付け、委譲の状態を進めるため) |
 
-B の Review には、選んだ経路の Phase 2 でだけ対応する。通知でも扱うと、同じ指摘に二重に修正・返信するため。
-
-それ以外 (別のアカウントの投稿、手動で実行した AI レビュー、ユーザーが書いたコメント等) は、通常の PR 監視の流れで扱う。マーカーは本文の末尾にあるので、同じアカウントの投稿で本文が途中で切れているときは、`gh api` で全文を引いて確かめる。
+マーカーは本文の末尾にある。本文が途中で切れているときは、`gh api` で全文を引いて確かめる。

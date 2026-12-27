@@ -230,12 +230,14 @@ eq "warnings なし" '.warnings | length' "0" report
 eq "commit_id" '.commit_id' "$SHA"
 eq "キー集合" 'keys | join(",")' "body,comments,commit_id,event"
 eq "body の末尾は総括のまま" '.body | split("\n\n---\n\n")[1]' "総括"
+eq "指摘の本文は変えない" '.comments[0].body' "[must] x"
 if [ "$(dirname "$(printf '%s\n' "$report" | jq -r .payload_path)")" != "$tmp_dir" ]; then ok; else ng "ハンドオフと同じディレクトリに書いた"; fi
 
 run_handoff "HANDOFF escalate=true + DELEGATION_ID" '.escalation = {escalate: true, reasons: ["a\nb", "c"]}' COMMIT_ID="$SHA" DELEGATION_ID="$UUID"
 eq "機械可読行" "$LINES" "$(printf '%s\n%s\n%s' "$RESULT_LINE" "$EXTERNAL_LINE" '<!-- AI-REVIEW-ESCALATE: escalate=1 reasons=2 -->')"
 eq "マーカーは末尾の独立した 1 行" '.body | split("\n") | "\(.[-2])|\(.[-1])"' "|<!-- delegate-pr-review:request=$UUID -->"
-eq "指摘の末尾にも同じマーカーを付ける" '[.comments[].body | split("\n") | .[-1]] | unique | join(",")' "<!-- delegate-pr-review:request=$UUID -->"
+eq "総括を残す" '.body | contains("\n\n---\n\n総括\n\n<!-- ")' "true"
+eq "指摘の本文を残し、末尾に同じマーカーを付ける" '.comments[0].body | split("\n") | join("|")' "[must] x||<!-- delegate-pr-review:request=$UUID -->"
 run_handoff "HANDOFF body の無い指摘にマーカーだけの body を作らない" '.comments += [{path: "a", line: 1, side: "RIGHT"}]' DELEGATION_ID="$UUID"
 eq "body の無い指摘はそのまま" '.comments[-1] | has("body")' "false"
 

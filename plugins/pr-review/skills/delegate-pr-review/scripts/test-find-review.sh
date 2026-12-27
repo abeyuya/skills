@@ -50,7 +50,7 @@ review() {
 # comment <id> <review_id> <in_reply_to|null> <login> <body> [<line|null>]
 comment() {
   jq -n --argjson id "$1" --argjson review "$2" --argjson reply "$3" --arg login "$4" --arg body "$5" --argjson line "${6:-10}" \
-    '{id: $id, pull_request_review_id: $review, user: {login: $login}, path: "src/a.ts", line: $line, original_line: 9, html_url: "https://example.invalid/c/\($id)", body: $body}
+    '{id: $id, pull_request_review_id: $review, user: {login: $login}, author_association: (if $login == "me" then "OWNER" else "NONE" end), path: "src/a.ts", line: $line, original_line: 9, html_url: "https://example.invalid/c/\($id)", body: $body}
      + (if $reply == null then {} else {in_reply_to_id: $reply} end)'
 }
 body() { # body <request id> [<機械可読行を足す文字列>] [<総括>]
@@ -83,10 +83,13 @@ put comments "$(comment 20 2 null me '[must] a')" "$(comment 21 2 null me '[shou
   "$(comment 40 4 20 me $'> [AI 自動投稿]\n直した\n<!-- delegate-pr-review:reply -->')" "$(comment 41 5 21 you '<!-- delegate-pr-review:reply -->')" "$(comment 42 6 21 me '人の返信')"
 expect "マーカーが一致する Review だけを選ぶ" 0 '.status == "found" and .review.id == 2 and .reason == null'
 expect "指摘はその Review の先頭コメントのうち、自分の返信マーカーが付いていないものだけ" 0 '[.findings[].id] == [21] and .replied == 1'
+expect "missing_inline は返信済みの指摘も GitHub 上にあるものとして数える" 0 '.missing_inline == 1'
 expect "line が無い指摘は original_line で返す" 0 '.findings[0].line == 9'
-expect "指摘にはスレッドの返信を付ける" 0 '[.findings[0].replies[].login] == ["you", "me"] and .findings[0].replies[1].body == "人の返信"'
+expect "指摘にはスレッドの返信を、投稿者の権限が分かる形で付ける" 0 '[.findings[0].replies[] | [.login, .author_association]] == [["you", "NONE"], ["me", "OWNER"]] and .findings[0].replies[1].body == "人の返信"'
+put comments "$(comment 22 2 null me '[must] 内容' 12)"
+expect "指摘の場所と本文を返す" 0 '.findings == [{id: 22, path: "src/a.ts", line: 12, body: "[must] 内容", replies: []}]'
 expect "総括を返す" 0 '.review.body | contains("本文")'
-expect "件数の合計と指摘の件数 (返信済みを含む) の差を missing_inline で返す" 0 '.missing_inline == 1'
+expect "件数の合計と指摘の件数の差を missing_inline で返す" 0 '.missing_inline == 2'
 expect "head が同じなら head_moved は偽" 0 '.review.head_moved | not'
 expect "行が無ければ escalate は偽、外部レビューは縮退とみなす" 0 '(.escalate | not) and .external_degraded'
 
@@ -115,13 +118,13 @@ put reviews "$(review 2 me COMMENTED "$HEAD" "引用: \`<!-- delegate-pr-review:
 expect "行の途中に引用されたマーカーは一致としない" 0 '.status == "not_found"'
 put reviews "$(review 2 mcp-user COMMENTED "$HEAD" "$(body "$ID")")"
 put comments "$(comment 20 2 null mcp-user '[must] a')" "$(comment 21 2 null mcp-user '[should] b')" "$(comment 40 4 20 me '<!-- delegate-pr-review:reply -->')"
-expect "別の認証で投稿された Review も 1 件だけなら選び、自分の返信を除く" 0 '.status == "found" and .review.id == 2 and [.findings[].id] == [21]'
+expect "別の認証で投稿された Review も 1 件だけなら選び、自分の返信を除く" 0 '.status == "found" and .review.id == 2 and [.findings[].id] == [21] and .duplicates == []'
 put reviews "$(review 2 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 other COMMENTED "$HEAD" "$(body "$ID")")"
 expect "別のアカウントのものが複数なら conflict" 0 '.status == "conflict" and (.reason | contains("2 (you / COMMENTED)") and contains("3 (other / COMMENTED)")) and (has("review") | not)'
 put reviews "$(review 3 me PENDING "$HEAD" "$(body "$ID")")"
 expect "submit されていない Review は conflict" 0 '.status == "conflict" and (.reason | contains("3 (me / PENDING)"))'
 put reviews "$(review 5 me COMMENTED "$HEAD" "$(body "$ID")")" "$(review 4 me COMMENTED "$HEAD" "$(body "$ID")")"
-expect "やり直しで 2 件になったら最初の 1 件を選ぶ" 0 '.status == "found" and .review.id == 4'
+expect "やり直しで 2 件になったら最初の 1 件を選ぶ" 0 '.status == "found" and .review.id == 4 and .duplicates == ["https://example.invalid/r/5"]'
 put reviews "$(review 1 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")"
 expect "他人が写したマーカーは特定を妨げない" 0 '.status == "found" and .review.id == 2'
 
