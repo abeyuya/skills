@@ -34,7 +34,7 @@ description: 作成済み PR を実装履歴を渡さないレビュー役に委
 
 A は依頼ごとに小文字の UUID (`REQUEST_ID`) を作り、B の `run-pr-review` に `DELEGATION_ID` として渡す。`post-pr-review` が Review 本文と各指摘に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` を書くので、A は `scripts/find-review.sh` でそのマーカーを持つ Review を探す。
 
-- **対応する Review はマーカーだけで決める**。時刻・投稿者・B が知らせた ID から推測しない。B の知らせは、A が Review を探し始める合図として使う。
+- **対応する Review はマーカーで決める**。決まらなければユーザーに選んでもらう。A は時刻・投稿者・B が知らせた ID から推測しない。B の知らせは、A が Review を探し始める合図として使う。
 - 同じラウンドをやり直すときは同じ `REQUEST_ID` を使う。前の B が投稿の直後に止まっていても、やり直す前に見つけられるため。ラウンドが変われば新しくする。
 - **B を起動する前に**、A で次の 2 つが成功することを確かめる。失敗したら起動せずに報告する (B がレビューを終えても、A が Review の特定も返信もできないため)。
 

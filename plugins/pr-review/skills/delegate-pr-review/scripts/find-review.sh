@@ -5,7 +5,8 @@
 #   bash find-review.sh OWNER=<owner> REPO=<repo> PR_NUMBER=<n> REQUEST_ID=<uuid>
 #   bash find-review.sh OWNER=<owner> REPO=<repo> PR_NUMBER=<n> REVIEW_ID=<n>   # マーカーで決まらず、ユーザーが Review を選んだとき
 #
-# REVIEW_ID を渡した回は、その Review だけを対象にする。REQUEST_ID を渡した回の対象は、本文に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` の独立した 1 行がある submit 済み (COMMENTED) の Review。
+# REVIEW_ID を渡した回は、その Review をそのまま読む (無ければ exit 1。submit されていなければ conflict)。
+# REQUEST_ID を渡した回の対象は、本文に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` の独立した 1 行がある submit 済み (COMMENTED) の Review。
 #   - 自分のアカウントのものを選ぶ。無ければ、投稿者が 1 アカウントだけのときに、そのアカウントのものを選ぶ
 #     (B が GitHub MCP など別の認証で投稿した場合)。
 #   - 選んだアカウントのものが複数あれば、最初に投稿された 1 件に決め、残りは duplicates で知らせる (やり直しで 2 件になった場合)。
@@ -88,25 +89,31 @@ get_all() {
 }
 
 get user "$WORK_DIR/user"
-get_all "$PR_API/reviews" "$WORK_DIR/reviews"
+# 本文を行に分ける。GitHub の画面で編集された本文は CRLF になる。
+JQ_LINES='def lines: (. // "") | split("\n") | map(rtrimstr("\r"));'
 
-jq -n \
-  --arg marker "<!-- delegate-pr-review:request=$REQUEST_ID -->" \
-  --arg review_id "$REVIEW_ID" \
-  --slurpfile user "$WORK_DIR/user" \
-  --slurpfile reviews "$WORK_DIR/reviews" '
-  ($user[0].login) as $me
-  | [$reviews[0][] | select(if $review_id != "" then (.id | tostring) == $review_id
-                             else (.body // "") | split("\n") | map(rtrimstr("\r")) | index($marker) != null end)] as $marked
-  | [$marked[] | select(.state == "COMMENTED")] as $submitted
-  | [$submitted[] | select(.user.login == $me)] as $mine
-  | (if ($mine | length) > 0 then $mine
-     elif ($submitted | map(.user.login) | unique | length) == 1 then $submitted
-     else [] end | sort_by(.id)) as $matched
-  | if ($marked | length) == 0 then {status: "not_found", reason: null}
-    elif ($matched | length) > 0 then {status: "found", reason: null, review: $matched[0], duplicates: [$matched[1:][].html_url]}
-    else {status: "conflict", reason: ([$marked[] | "\(.id) (\(.user.login) / \(.state))"] | join(", "))}
-    end' >"$WORK_DIR/match" || die "Review の特定に失敗"
+if [ -n "$REVIEW_ID" ]; then
+  get "$PR_API/reviews/$REVIEW_ID" "$WORK_DIR/review"
+  jq 'if .state == "COMMENTED" then {status: "found", reason: null, review: ., duplicates: []}
+      else {status: "conflict", reason: "\(.id) (\(.user.login) / \(.state))"} end' "$WORK_DIR/review" >"$WORK_DIR/match" || die "Review の読み取りに失敗"
+else
+  get_all "$PR_API/reviews" "$WORK_DIR/reviews"
+  jq -n \
+    --arg marker "<!-- delegate-pr-review:request=$REQUEST_ID -->" \
+    --slurpfile user "$WORK_DIR/user" \
+    --slurpfile reviews "$WORK_DIR/reviews" "$JQ_LINES"'
+    ($user[0].login) as $me
+    | [$reviews[0][] | select(.body | lines | index($marker) != null)] as $marked
+    | [$marked[] | select(.state == "COMMENTED")] as $submitted
+    | [$submitted[] | select(.user.login == $me)] as $mine
+    | (if ($mine | length) > 0 then $mine
+       elif ($submitted | map(.user.login) | unique | length) == 1 then $submitted
+       else [] end | sort_by(.id)) as $matched
+    | if ($marked | length) == 0 then {status: "not_found", reason: null}
+      elif ($matched | length) > 0 then {status: "found", reason: null, review: $matched[0], duplicates: [$matched[1:][].html_url]}
+      else {status: "conflict", reason: ([$marked[] | "\(.id) (\(.user.login) / \(.state))"] | join(", "))}
+      end' >"$WORK_DIR/match" || die "Review の特定に失敗"
+fi
 
 if [ "$(jq -r .status "$WORK_DIR/match")" != found ]; then
   cat "$WORK_DIR/match"
@@ -121,9 +128,9 @@ jq -n \
   --slurpfile user "$WORK_DIR/user" \
   --slurpfile match "$WORK_DIR/match" \
   --slurpfile pr "$WORK_DIR/pr" \
-  --slurpfile comments "$WORK_DIR/comments" '
+  --slurpfile comments "$WORK_DIR/comments" "$JQ_LINES"'
   # 機械可読行は本文冒頭から最初の `---` までだけで探す。総括に引用されたフォーマット例を拾わないため。
-  def values($key): split("\n") | map(rtrimstr("\r")) | .[:(index("---") // length)]
+  def values($key): lines | .[:(index("---") // length)]
     | [.[] | select(startswith("<!-- \($key): "))][0] // ""
     | [scan("([a-z_]+)=([^ ]+)") | {key: .[0], value: .[1]}] | from_entries;
 
@@ -132,7 +139,7 @@ jq -n \
   | ($r.body | values("AI-REVIEW-RESULT") | map(tonumber) | add // 0) as $total
   | ($r.body | values("AI-REVIEW-EXTERNAL")) as $external
   | [$comments[0][] | select(.in_reply_to_id != null)] as $replies
-  | [$replies[] | select(.user.login == $me and ((.body // "") | split("\n") | map(rtrimstr("\r")) | index($reply_marker) != null)) | .in_reply_to_id] as $replied
+  | [$replies[] | select(.user.login == $me and (.body | lines | index($reply_marker) != null)) | .in_reply_to_id] as $replied
   | [$comments[0][] | select(.pull_request_review_id == $r.id and .in_reply_to_id == null)] as $findings
   | [$findings[] | select(.id as $id | $replied | index($id) == null)] as $open
   | {status: "found", reason: null,

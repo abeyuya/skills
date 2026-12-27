@@ -40,7 +40,7 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
 - `A_SESSION_ID`: A のセッション ID (クラウド経路だけ)
 - `ROUND`: 依頼中のレビューの回数 (1 始まり)
 - `REQUEST_ID`: 今のラウンドの依頼の UUID ([SKILL.md](../SKILL.md)「依頼と Review の対応付け」)。前のラウンドの値も控えておく (遅れて届いた通知を、自分の依頼のものと見分けるため)
-- `REVIEW_ID`: ユーザーが対応する Review を選んだ回だけ。以後は `REQUEST_ID` の代わりに `find-review.sh` に渡す。`REQUEST_ID` を新しくしたら消す
+- `REVIEW_ID`: ユーザーが対応する Review を選んだ回だけ ([共通の対応手順](respond-to-review.md) Step 1)
 - `B_ID`: 最後に起動した B (起動できたか分からなかった回は不明)
 - `STATUS`:
 
@@ -73,7 +73,7 @@ PR ごとに次を会話に記録し、ターンをまたいで使う。複数�
    - それ以外 → `find-review.sh` ([共通の対応手順](respond-to-review.md) Step 1) で Review を探す。B の知らせだけが失われていることがあるため。
      - `found` → B は起動しない。Phase 2 Step 1 の `found` のときの処理をして、Phase 2 Step 2 に進む (対応の途中なら、残りから再開することになる)。
      - `not_found` → 前の B を片付けてから (Phase 2「B の片付け」。遅れて投稿させないため)、同じ `ROUND` と `REQUEST_ID` で B を起動する (Phase 1 Step 2)。
-     - `conflict` かスクリプトの失敗 → 内容を報告して終える。`conflict` で、ユーザーが対応する Review を選んだら、`REVIEW_ID` に記録して Phase 2 Step 1 から続ける。改めてレビューを指示されたら `completed` と同じに扱い、`conflict` の Review の指摘には対応していないことを最後の報告に含める (新しい B は、既にある指摘を原則として繰り返さないため)。
+     - `conflict` かスクリプトの失敗 → 内容を報告して終える。`conflict` は、ユーザーが対応する Review を選んだら Phase 2 Step 1 から続け、改めてレビューを指示したら `completed` と同じに扱う。
 
    状態が無く、クラウド経路なら、Step 2 で付ける title のアーカイブされていないセッションを `list_sessions` で探す (PR の作成時刻より新しいものを `after_id` でページングする)。あれば別の会話が起動した B なので、起動せずにユーザーに確認する。
 
@@ -168,7 +168,7 @@ PR の webhook やアプリの PR モニタの通知では始めない ([SKILL.m
 それ以外は `STATUS=failed` にし、次を報告して終える。既に `failed` で、伝えることが増えていなければ、繰り返し報告しない。B は片付けない (原因を調べるのに B の会話が要るため)。
 
 - 届いた内容 (`reason`、通知の内容) と、`find-review.sh` の `reason` かエラー
-- `done` が届いたのに `not_found` なら、B の `run-pr-review` が `DELEGATION_ID` を扱えない古い版の可能性がある。B が知らせた ID の Review の URL を添え、対応するかをユーザーに確認する。対応するなら、その ID を `REVIEW_ID` に記録し、この Step からやり直す
+- `done` が届いたのに `not_found` なら、B の `run-pr-review` が `DELEGATION_ID` を扱えない古い版の可能性がある。B が知らせた ID の Review の URL を添え、対応するかをユーザーに確認する。対応するなら、ユーザーが Review を選んだときの手順で、この Step からやり直す
 - 2 回目以降のラウンドなら、前のラウンドまでの「最後の報告」の内容
 - 一時的な理由なら再開の提案。再開の指示を受けたら Phase 1 Step 1 から行う。再開しても同じ結果になる理由 (plugin が見つからない、`run-pr-review` が古く `DELEGATION_ID` だけの指定を受け付けない、前の B が GitHub MCP で投稿しかけた下書きの Review が残っている等) なら、原因と直し方
 

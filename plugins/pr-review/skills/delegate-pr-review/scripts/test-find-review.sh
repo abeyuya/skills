@@ -27,6 +27,7 @@ fi
 case $name in
   reviews | comments) jq --argjson p "$page" --argjson per "$per" '.[(($p - 1) * $per):($p * $per)]' "$FIXTURE/$name" ;;
   user | pr) cat "$FIXTURE/$name" ;;
+  [0-9]*) jq -e --argjson id "$name" '.[] | select(.id == $id)' "$FIXTURE/reviews" || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; } ;;
   *) echo "unexpected path: $2" >&2; exit 64 ;;
 esac
 GH
@@ -128,7 +129,7 @@ put reviews "$(review 2 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 othe
 put comments "$(comment 20 4 null me '[must] a')" "$(comment 21 3 null other '[must] b')"
 expect "REVIEW_ID を渡せば、マーカーの無い Review も選べる" 0 '.status == "found" and .review.id == 4 and [.findings[].id] == [20] and .duplicates == []' REVIEW_ID=4
 expect "REVIEW_ID を渡せば、conflict になる Review も選べる" 0 '.status == "found" and .review.id == 3 and [.findings[].id] == [21]' REVIEW_ID=3
-expect "REVIEW_ID の Review が無ければ not_found" 0 '.status == "not_found"' REVIEW_ID=9
+expect "REVIEW_ID の Review が無ければ、何も出さずに失敗する" 1 '' REVIEW_ID=9
 expect "REVIEW_ID の Review が submit されていなければ conflict" 0 '.status == "conflict"' REVIEW_ID=5
 
 reset
