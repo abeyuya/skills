@@ -171,7 +171,7 @@ OUTPUT_DIR='<OUTPUT_DIR>' \
   - `comment_length`: body の文字数
   - `same_file_in_pr`: 同じ PR 内で **別 thread** に同じ `path` への指摘があるか (boolean)。同一 thread 内の reply は 1 指摘として 1 回だけカウントする (各 thread の冒頭コメントの `path` のみを集計対象にする)
 
-  `signals` やコメントオブジェクトに上記・スキーマ以外のキーがあっても (古い版のスクリプトで生成した `signals.json` / `prs.json` に残る `reactions` / `reactions_positive` / `reactions_negative` 等)、Phase C の判定には使わない。
+  `signals` やコメントオブジェクトにスキーマ以外のキーがあっても、Phase C の判定には使わない。
 
   クラスタリング (PR をまたいだ類似指摘の検出) は Phase C で AI が行うため、本 step では行わない。
 
@@ -255,7 +255,7 @@ OUTPUT_DIR='<OUTPUT_DIR>' \
     2. **起点 = 最長共通ディレクトリ (LCD)**: 出典が単一ファイルならそのファイルのディレクトリ。root 直下のファイル (`README.md` / `package.json` 等) を含むなら LCD は root。
     3. **ルールの適用範囲まで上げる**: LCD から、そのルールが実際に成立する範囲 (パッケージ / アプリ / 機能領域の境界) まで祖先方向へ上げる。ツリー構造は `signals.json` 全 PR の `files` から推定してよい。リポジトリ全体で成立するルール (リポジトリ共通の規約・用語、パッケージ横断のアーキテクチャ制約、コミット / PR 規約等) だけを root に置く (一般的な観点は判断軸 1 で採用しないので、言語非依存であることは root に置く理由にならない)。`[汎用観点]` の `hold` には配置先を付けない (6 参照)。**迷ったらディレクトリ側に倒す** (分割が方針。root に積むと無関係なパッケージにまで効いてしまう)。
     4. **既存 `REVIEW.md` へ寄せる**: 3 で決めたディレクトリ D から root へ辿り、`meta.existing_review_md_paths` に含まれる **最も近い祖先** (D 自身を含む) の `REVIEW.md` を探す。見つかったファイルの担当範囲全体でもそのルールが成立するならそこを配置先にし (`target_is_new=false`)、成立しない (既存が広すぎる) / 既存が D より深い位置にしか無い場合は D に新規ファイルを提案する (`target_is_new=true`)。既存に寄せるのは、新規ファイルの乱立と祖先 `REVIEW.md` 数の無駄な増加を避けるため。
-       - `existing_review_md_paths=null` (取得失敗) のとき、および **`meta` に当該キー自体が無いとき** (本機能より前に生成した `signals.json` を再判定に使った場合) は 4 を丸ごとスキップし、全件 `target_is_new=null` にした上で proposals.md 冒頭にその旨を 1 行明記する。**キーの不在を「空配列 = 既存 REVIEW.md なし」と解釈してはならない** (実在するファイルと重複する新規提案になるため)。
+       - `existing_review_md_paths=null` (取得失敗) のとき、および **`meta` に当該キー自体が無いとき** は 4 を丸ごとスキップし、全件 `target_is_new=null` にした上で proposals.md 冒頭にその旨を 1 行明記する。**キーの不在を「空配列 = 既存 REVIEW.md なし」と解釈してはならない** (実在するファイルと重複する新規提案になるため)。
        - `existing_review_md_truncated=true` のときも proposals.md 冒頭に 1 行明記する (既存ファイルの取りこぼしで `target_is_new=true` が過剰に付く可能性がある)。
        - **root (`REVIEW.md`) を新規で提案する場合は要注意**: `compose-review` Step 3 は root の共通方針を `REVIEW.md` → `AGENTS.md` → `.claude/CLAUDE.md` → `CLAUDE.md` の優先順で **最初に見つかった 1 つだけ** 読む。root に `REVIEW.md` が無いリポジトリで新規作成すると、それまで読まれていた `AGENTS.md` / `CLAUDE.md` の方針とエスカレーション基準が丸ごと shadowing されて無言で失効する。したがって `target_review_md=REVIEW.md` かつ **`target_is_new` が `false` 以外 (`true` / `null`)** の配置先が 1 つでもあれば、**proposals.md 冒頭と caller 報告に「root に REVIEW.md を新規作成すると既存の AGENTS.md / CLAUDE.md が読まれなくなるため、後続フローで既存 root 方針の移植を検討すること」を 1 行明記する** (本 skill は root 4 候補の有無を知らないため、警告に留めて判断は後続フローに委ねる)。root の既存 `REVIEW.md` への追記 (`target_is_new=false`) ならこの問題は起きない。
     5. **制約**: `target_review_md` は **`..` を含まず、絶対パスでもない root 相対パスで、末尾が `REVIEW.md`** でなければならない (出典パスは過去 PR のレビューコメント由来 = 第三者が書ける値なので、そのまま Step 3.5 の書き出し先に流すと `${OUTPUT_DIR}` の外に出られる)。`node_modules/` / `vendor/` 配下も配置先にしない (`compose-review` が読まないため)。**これらの条件を満たさない候補は、その proposal を `hold` に落とし `target_review_md=null` にする** (`reason` に「配置先パスが制約を満たさないため保留」と明記)。root (`REVIEW.md`) に倒してはならない — 制約違反は入力が信用できないことの証拠なのに、root 昇格は 9-3「迷ったらディレクトリ側」に逆行し、root に既存 `REVIEW.md` が無いリポジトリでは `target_is_new=true` になって 9-4 が警告している `AGENTS.md` / `CLAUDE.md` の shadowing を自ら誘発する (不正な入力ほどリポジトリ全体に効く配置先へ昇格してしまう)。判断軸 10「迷ったら `hold`」とも揃う。1 proposal = 1 配置先。クラスタの出典が無関係な top-level (`apps/web` と `apps/api` 等) にまたがる場合、ルールが両方でだけ成立するなら共通祖先 (`apps/REVIEW.md`)、リポジトリ全体で成立するなら root にする。配置先が分かれるべき内容なら **proposal を分割する**。
