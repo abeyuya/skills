@@ -72,15 +72,15 @@ REVIEW.md を読むのは `compose-review` のレビュアー (LLM) で、null �
 
 スクリプトの絶対パスは **本 SKILL.md と同じディレクトリの `scripts/collect-signals.sh`** で解決する。skill 起動時に渡される SKILL.md の絶対パスから dirname を取って `<dirname>/scripts/collect-signals.sh` を組み立てれば、開発時 (`plugins/pr-review/skills/distill-pr-reviews/`)・`/plugin install` 後 (`~/.claude/plugins/cache/.../skills/distill-pr-reviews/`)・`apm install` 後 (`<consumer>/.claude/skills/distill-pr-reviews/`) のいずれの展開先でも一意に解決できる。
 
-caller から渡された入力は **環境変数として透過的にスクリプトへ転送する**。スクリプト側で正規化 (`OWNER` / `REPO` 自動推定、`SINCE` / `UNTIL` 計算、`OUTPUT_DIR` 確定) を行うので、本 step では caller 入力をそのまま env に詰めて呼ぶ。
+caller から渡された入力だけを、環境変数としてスクリプトに渡す。渡されなかったキーは省く (既定値と、`OWNER` / `REPO` の自動推定、`SINCE` / `UNTIL` の計算、`OUTPUT_DIR` の確定はスクリプトが行う)。
 
 ```bash
-OWNER="${OWNER:-}" REPO="${REPO:-}" \
-SINCE="${SINCE:-}" UNTIL="${UNTIL:-}" DAYS="${DAYS:-7}" \
-MAX_PRS="${MAX_PRS:-100}" MAX_BUGFIX_DIFFS="${MAX_BUGFIX_DIFFS:-30}" \
-FILTER_AUTHOR="${FILTER_AUTHOR:-}" FILTER_LABEL="${FILTER_LABEL:-}" \
-INCLUDE_AI_AUTHORED="${INCLUDE_AI_AUTHORED:-true}" \
-OUTPUT_DIR="${OUTPUT_DIR:-}" \
+OWNER='<OWNER>' REPO='<REPO>' \
+SINCE='<SINCE>' UNTIL='<UNTIL>' DAYS='<DAYS>' \
+MAX_PRS='<MAX_PRS>' MAX_BUGFIX_DIFFS='<MAX_BUGFIX_DIFFS>' \
+FILTER_AUTHOR='<FILTER_AUTHOR>' FILTER_LABEL='<FILTER_LABEL>' \
+INCLUDE_AI_AUTHORED='<INCLUDE_AI_AUTHORED>' \
+OUTPUT_DIR='<OUTPUT_DIR>' \
   bash "<SKILL.md と同じディレクトリ>/scripts/collect-signals.sh"
 ```
 
