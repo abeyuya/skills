@@ -18,7 +18,7 @@ bash '<この skill のディレクトリ>/scripts/find-review.sh' OWNER=<OWNER>
 | `not_found` | まだ投稿されていない |
 | `conflict` | マーカーを持つ Review はあるが、依頼のものを 1 件に決められない。やり直しても増えるだけなので、`reason` を報告してユーザーに任せる |
 
-**ユーザーが対応する Review を選んだとき** (`conflict` のとき、または B の知らせた Review がマーカーで見つからないとき): その数値 ID を `REVIEW_ID` として状態に残し、`REQUEST_ID` の代わりに `REVIEW_ID=<REVIEW_ID>` を渡して Step 1 からやり直す。`REQUEST_ID` を新しくしたら `REVIEW_ID` は消す。
+**ユーザーが対応する Review を選んだとき** (`conflict` のとき、または B の知らせた Review がマーカーで見つからないとき): その数値 ID を `REVIEW_ID` として状態に残し、Step 1 からやり直す。`REVIEW_ID` が状態にある間は、再開したときも `REQUEST_ID` の代わりに `REVIEW_ID=<REVIEW_ID>` を渡す。`REQUEST_ID` を新しくしたら `REVIEW_ID` は消す。
 
 ### Step 2. 指摘を読む
 
@@ -73,5 +73,5 @@ A はスレッドを resolve しない。修正が指摘どおりかの確認は
 - 返信に失敗した指摘 (次のラウンドの対象は新しい Review の指摘だけなので、ここで伝えないと残ったままになる)
 - 修正したが未 resolve のスレッドの件数。会話の resolve を必須にしているリポジトリでは、人が resolve するか再レビューを依頼するまでマージできない (B が gh の REST しか使えない環境では、再レビューでも resolve は見送られる)
 - Step 2 で挙げたもの
-- 指摘に対応していない Review があれば、その URL: `duplicates` (同じ依頼で投稿された別の Review) と、`conflict` の後に新しいレビューを依頼した場合の、`conflict` になった Review (新しい B は、既にある指摘を原則として繰り返さない)
+- 指摘に対応していない Review があれば、その URL: `duplicates` (同じ依頼で投稿された別の Review) と、`conflict` の `reason` に載った Review のうち、ユーザーが選ばなかったもの (新しいレビューを依頼した場合は全部。新しい B は、既にある指摘を原則として繰り返さない)
 - B に指定したモデルと effort。ホストが実際の値を返していればそれも書く。引数が使えずに省いた場合はその旨
