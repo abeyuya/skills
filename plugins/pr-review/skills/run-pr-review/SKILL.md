@@ -1,6 +1,6 @@
 ---
 name: run-pr-review
-description: PR レビュー全体を 1 コマンドで実行する thin orchestrator。PR 情報取得 / `compose-review` (現在コンテキストで直接呼ぶ) でのレビュー本文生成 / `post-pr-review` でのレビュー投稿 / `resolve-pr-threads` での過去スレッド整理を順に呼ぶ。レビュー方針 (`/pr-review-style-reference` 読み込み / プロジェクト指示ファイル / 本文生成 / `code-review` 等外部レビュースキルの併用) は `compose-review` に委ねる。
+description: PR レビュー全体を 1 コマンドで実行する thin orchestrator。PR 情報取得 / `compose-review` (現在コンテキストで直接呼ぶ) でのレビュー本文生成 / `post-pr-review` でのレビュー投稿 / `resolve-pr-threads` での過去スレッド整理を順に呼ぶ。レビュー方針 (`/pr-review-style-reference` 読み込み / プロジェクト指示ファイル / 本文生成 / 外部レビューの併用) は `compose-review` に委ねる。
 ---
 
 # run-pr-review skill
@@ -105,8 +105,6 @@ caller から渡されていればそれを使う。未指定なら現在のブ�
 ### Step 3. `compose-review` でレビュー本文を生成する
 
 Skill ツール (`skill: "compose-review"`) を **現在のコンテキストで直接** 呼び出す。Task / Agent ツールで sub-agent を spawn しない (理由は `compose-review`「caller 向け呼び出し契約」)。
-
-`compose-review` Step 5-2 が `code-review` を自動で使う条件と、使えないときに `/code-review` を先に手動実行して併用する手順は、`compose-review` 5-2「`code-review` の呼び出し可能性判定」を参照。
 
 #### 渡す引数
 
