@@ -3,8 +3,9 @@
 #
 # 使い方 (KEY=VALUE の引数。すべて必須):
 #   bash find-review.sh OWNER=<owner> REPO=<repo> PR_NUMBER=<n> REQUEST_ID=<uuid>
+#   bash find-review.sh OWNER=<owner> REPO=<repo> PR_NUMBER=<n> REVIEW_ID=<n>   # マーカーで決まらず、ユーザーが Review を選んだとき
 #
-# 対象は、本文に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` の独立した 1 行がある submit 済み (COMMENTED) の Review。
+# REVIEW_ID を渡した回は、その Review だけを対象にする。REQUEST_ID を渡した回の対象は、本文に `<!-- delegate-pr-review:request=<REQUEST_ID> -->` の独立した 1 行がある submit 済み (COMMENTED) の Review。
 #   - 自分のアカウントのものを選ぶ。無ければ、投稿者が 1 アカウントだけのときに、そのアカウントのものを選ぶ
 #     (B が GitHub MCP など別の認証で投稿した場合)。
 #   - 選んだアカウントのものが複数あれば、最初に投稿された 1 件に決め、残りは duplicates で知らせる (やり直しで 2 件になった場合)。
@@ -24,7 +25,7 @@
 #   external_degraded : AI-REVIEW-EXTERNAL 行から、縮退していないと確かめられなければ true (行が無い / 未知の mode を含む)
 #   findings[]        : まだ返信していない指摘 {id, path, line, body, replies: [{login, author_association, body}]}。
 #                       id はスレッドの先頭コメントの ID、replies はそのスレッドへの返信 (人の返答など)
-#   replied           : 返信済み (`<!-- delegate-pr-review:reply -->` を含む自分の返信がある) の指摘の件数
+#   replied           : 返信済み (`<!-- delegate-pr-review:reply -->` だけの行を持つ自分の返信がある) の指摘の件数
 #   missing_inline    : AI-REVIEW-RESULT 行の件数のうち、GitHub 上に無い指摘の件数 (件数の上限で省略された分)
 #
 # 機械可読行の書式と縮退の条件の正典: post-pr-review の references/machine-readable-lines.md
@@ -40,20 +41,26 @@ set -euo pipefail
 
 die() { echo "[find-review] $1" >&2; exit "${2:-1}"; }
 
-OWNER="" REPO="" PR_NUMBER="" REQUEST_ID=""
+OWNER="" REPO="" PR_NUMBER="" REQUEST_ID="" REVIEW_ID=""
 for arg in "$@"; do
   case $arg in
     OWNER=*) OWNER=${arg#*=} ;;
     REPO=*) REPO=${arg#*=} ;;
     PR_NUMBER=*) PR_NUMBER=${arg#*=} ;;
     REQUEST_ID=*) REQUEST_ID=${arg#*=} ;;
+    REVIEW_ID=*) REVIEW_ID=${arg#*=} ;;
     *) die "不明な引数: $arg" 2 ;;
   esac
 done
 [[ $OWNER =~ ^[A-Za-z0-9_.-]+$ ]] || die "OWNER が不正: $OWNER" 2
 [[ $REPO =~ ^[A-Za-z0-9_.-]+$ ]] || die "REPO が不正: $REPO" 2
 [[ $PR_NUMBER =~ ^[1-9][0-9]*$ ]] || die "PR_NUMBER が正の整数でない: $PR_NUMBER" 2
-[[ $REQUEST_ID =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "REQUEST_ID が小文字の UUID でない: $REQUEST_ID" 2
+if [ -n "$REVIEW_ID" ]; then
+  [ -z "$REQUEST_ID" ] || die "REQUEST_ID と REVIEW_ID は同時に指定できない" 2
+  [[ $REVIEW_ID =~ ^[1-9][0-9]*$ ]] || die "REVIEW_ID が正の整数でない: $REVIEW_ID" 2
+else
+  [[ $REQUEST_ID =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "REQUEST_ID が小文字の UUID でない: $REQUEST_ID" 2
+fi
 command -v jq >/dev/null 2>&1 || die "jq が見つからない" 2
 command -v gh >/dev/null 2>&1 || die "gh が見つからない" 2
 
@@ -85,10 +92,12 @@ get_all "$PR_API/reviews" "$WORK_DIR/reviews"
 
 jq -n \
   --arg marker "<!-- delegate-pr-review:request=$REQUEST_ID -->" \
+  --arg review_id "$REVIEW_ID" \
   --slurpfile user "$WORK_DIR/user" \
   --slurpfile reviews "$WORK_DIR/reviews" '
   ($user[0].login) as $me
-  | [$reviews[0][] | select((.body // "") | split("\n") | map(rtrimstr("\r")) | index($marker) != null)] as $marked
+  | [$reviews[0][] | select(if $review_id != "" then (.id | tostring) == $review_id
+                             else (.body // "") | split("\n") | map(rtrimstr("\r")) | index($marker) != null end)] as $marked
   | [$marked[] | select(.state == "COMMENTED")] as $submitted
   | [$submitted[] | select(.user.login == $me)] as $mine
   | (if ($mine | length) > 0 then $mine
@@ -123,7 +132,7 @@ jq -n \
   | ($r.body | values("AI-REVIEW-RESULT") | map(tonumber) | add // 0) as $total
   | ($r.body | values("AI-REVIEW-EXTERNAL")) as $external
   | [$comments[0][] | select(.in_reply_to_id != null)] as $replies
-  | [$replies[] | select(.user.login == $me and ((.body // "") | contains($reply_marker))) | .in_reply_to_id] as $replied
+  | [$replies[] | select(.user.login == $me and ((.body // "") | split("\n") | map(rtrimstr("\r")) | index($reply_marker) != null)) | .in_reply_to_id] as $replied
   | [$comments[0][] | select(.pull_request_review_id == $r.id and .in_reply_to_id == null)] as $findings
   | [$findings[] | select(.id as $id | $replied | index($id) == null)] as $open
   | {status: "found", reason: null,

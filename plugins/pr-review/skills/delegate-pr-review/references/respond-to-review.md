@@ -10,13 +10,15 @@ GitHub の読み書きは `gh api` (REST) だけで行う。GraphQL が使えな
 bash '<この skill のディレクトリ>/scripts/find-review.sh' OWNER=<OWNER> REPO=<REPO> PR_NUMBER=<PR_NUMBER> REQUEST_ID=<REQUEST_ID>
 ```
 
+ユーザーが対応する Review を選んだ後 (状態に `REVIEW_ID` がある) は、`REQUEST_ID` の代わりに `REVIEW_ID=<REVIEW_ID>` を渡す。
+
 `status` が `found` なら Step 2 に進む。それ以外と、スクリプトが 0 以外で終わった回は、対応せずに呼び出し元の手順に戻る。
 
 | `status` | 意味 |
 |---|---|
 | `found` | 依頼の Review が 1 件に決まった |
 | `not_found` | まだ投稿されていない |
-| `conflict` | マーカーを持つ Review はあるが、依頼のものを 1 件に決められない。やり直しても増えるだけなので、`reason` を報告してユーザーに任せる |
+| `conflict` | マーカーを持つ Review はあるが、依頼のものを 1 件に決められない。やり直しても増えるだけなので、`reason` を報告し、どの Review に対応するかをユーザーに選んでもらう |
 
 ### Step 2. 指摘を読む
 
@@ -27,7 +29,7 @@ bash '<この skill のディレクトリ>/scripts/find-review.sh' OWNER=<OWNER>
 - `pr_open` が偽 (B のレビュー中や判断待ちの間に、マージされたか閉じられた) なら、修正・push・返信をせず、未対応の指摘を最後の報告で伝えて終える (消えたブランチを push で作り直したり、base に入らない修正を対応済みと伝えたりしないため)。
 - 読む前に、checkout が対象 PR のブランチで、PR の現 head を含んでいることを確かめる。違えば切り替えるか追いつかせる (委譲した後に、別の PR の作業をしていることや、他の人が push していることがあるため)。別の作業の未 commit の変更があれば、混ざらないよう別の worktree で対応する。
 - `review.head_moved` が真 (B のレビュー中や、対応を中断する前に push した等) なら、指摘の行番号はずれている前提で読む。自分が push 済みの修正で直っていれば、その commit を示して返信する。
-- 人が resolve した指摘も載る (REST では分からないため)。時間を置いて再開するときは、不要になった指摘が無いかをユーザーに確かめてから直す。
+- 人が resolve した指摘も載る (REST では分からないため)。時間を置いて再開するときは、不要になった指摘が無いかをユーザーに確かめてから直す。それ以外の回も、修正したら最後の報告でこのことを伝える。
 - 次は最後の報告に含める: `escalate` が真 (人のレビューが必要と判定された。目立つように伝える) / `external_degraded` が真 (B の外部レビューが縮退したか、縮退していないと確かめられない) / `missing_inline` が 1 以上 (件数の上限で省略され、GitHub 上に内容が無い指摘がある)。
 
 ### Step 3. 指摘ごとに対応を決める
@@ -60,7 +62,7 @@ gh api -X POST repos/<OWNER>/<REPO>/pulls/<PR_NUMBER>/comments/<findings[].id>/r
 - 修正したもの: 修正した commit の SHA と、どう直したかを書く。
 - 修正しないもの: 理由を書く。
 - 先頭行で `[AI 自動投稿]` と明示する。ユーザーの指示 (CLAUDE.md 等) に返信の書式があればそれに従う。
-- 本文に `<!-- delegate-pr-review:reply -->` を独立した行で入れる。Step 1 のスクリプトが返信済みの指摘を除くのに使う (B の `resolve-pr-threads` の返信も同じアカウントの AI 投稿なので、それだけでは区別できない)。
+- 本文に `<!-- delegate-pr-review:reply -->` を独立した行で入れる。Step 1 のスクリプトが返信済みの指摘を除くのに使う (B の `resolve-pr-threads` の返信も同じアカウントの AI 投稿なので、それだけでは区別できない)。引用 (`>`) の中のマーカーは数えない。
 
 A はスレッドを resolve しない。修正が指摘どおりかの確認は、再レビュー時に B の `resolve-pr-threads` が行うか、人が行う。A が自分の修正を自分で resolve すると、委譲で避けたかった「実装した側だけの判断」で指摘が閉じてしまう。
 

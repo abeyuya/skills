@@ -66,15 +66,17 @@ reset() {
 }
 put() { local name=$1; shift; { [ $# -eq 0 ] || printf '%s\n' "$@"; } | jq -s . > "$FIXTURE/$name"; }
 
-# expect <説明> <期待 exit> <jq 式 (真偽値。空なら stdout が空であること)> [<REQUEST_ID>]
+# expect <説明> <期待 exit> <jq 式 (真偽値。空なら stdout が空であること)> [<REQUEST_ID=... か REVIEW_ID=...>...]
 expect() {
-  local out got=0
-  out=$(bash "$FIND" OWNER=acme REPO=widget PR_NUMBER=7 REQUEST_ID="${4:-$ID}" 2>"$T/err") || got=$?
-  if [ "$got" != "$2" ]; then ng "$1" "exit $got (期待 $2): $(head -c 300 "$T/err")"; return 0; fi
-  if [ -z "$3" ]; then
-    [ -z "$out" ] && ok "$1" || ng "$1" "stdout が空でない: $out"
+  local out got=0 name=$1 code=$2 filter=$3
+  shift 3
+  [ $# -gt 0 ] || set -- REQUEST_ID="$ID"
+  out=$(bash "$FIND" OWNER=acme REPO=widget PR_NUMBER=7 "$@" 2>"$T/err") || got=$?
+  if [ "$got" != "$code" ]; then ng "$name" "exit $got (期待 $code): $(head -c 300 "$T/err")"; return 0; fi
+  if [ -z "$filter" ]; then
+    [ -z "$out" ] && ok "$name" || ng "$name" "stdout が空でない: $out"
   else
-    printf '%s' "$out" | jq -e "$3" >/dev/null && ok "$1" || ng "$1" "$3 => $(printf '%s' "$out" | jq -c .)"
+    printf '%s' "$out" | jq -e "$filter" >/dev/null && ok "$name" || ng "$name" "$filter => $(printf '%s' "$out" | jq -c .)"
   fi
 }
 
@@ -116,6 +118,19 @@ expect "総括に引用された機械可読行を拾わない" 0 '(.escalate | 
 put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID" | awk '{ printf "%s\r\n", $0 }')")"
 expect "CRLF の本文でも特定できる" 0 '.status == "found" and .missing_inline == 3'
 
+put reviews "$(review 2 me COMMENTED "$HEAD" "$(body "$ID")")"
+put comments "$(comment 20 2 null me '[must] a')" "$(comment 21 2 null me '[should] b')" \
+  "$(comment 40 4 20 me $'> 直した\n> <!-- delegate-pr-review:reply -->\n\nこちらも同じ方針で直して')" "$(comment 41 5 21 me $'直した\r\n<!-- delegate-pr-review:reply -->\r')"
+expect "返信マーカーの引用だけの返信は、返信済みとしない" 0 '[.findings[].id] == [20] and .replied == 1'
+
+reset
+put reviews "$(review 2 you COMMENTED "$HEAD" "$(body "$ID")")" "$(review 3 other COMMENTED "$HEAD" "$(body "$ID")")" "$(review 4 me COMMENTED "$HEAD" 'マーカーの無い Review')" "$(review 5 me PENDING "$HEAD" '')"
+put comments "$(comment 20 4 null me '[must] a')" "$(comment 21 3 null other '[must] b')"
+expect "REVIEW_ID を渡せば、マーカーの無い Review も選べる" 0 '.status == "found" and .review.id == 4 and [.findings[].id] == [20] and .duplicates == []' REVIEW_ID=4
+expect "REVIEW_ID を渡せば、conflict になる Review も選べる" 0 '.status == "found" and .review.id == 3 and [.findings[].id] == [21]' REVIEW_ID=3
+expect "REVIEW_ID の Review が無ければ not_found" 0 '.status == "not_found"' REVIEW_ID=9
+expect "REVIEW_ID の Review が submit されていなければ conflict" 0 '.status == "conflict"' REVIEW_ID=5
+
 reset
 expect "Review が無ければ not_found" 0 '.status == "not_found" and (has("review") | not)'
 put reviews "$(review 2 me COMMENTED "$HEAD" "引用: \`<!-- delegate-pr-review:request=$ID -->\`")"
@@ -148,8 +163,10 @@ put reviews
 expect "Review が無ければコメントを取りに行かない" 0 '.status == "not_found"'
 
 reset
-expect "大文字の UUID は引数エラー" 2 '' "$(printf '%s' "$ID" | tr a-f A-F)"
-expect "空白だけの REQUEST_ID は引数エラー" 2 '' ' '
+expect "大文字の UUID は引数エラー" 2 '' REQUEST_ID="$(printf '%s' "$ID" | tr a-f A-F)"
+expect "空白だけの REQUEST_ID は引数エラー" 2 '' REQUEST_ID=' '
+expect "数値でない REVIEW_ID は引数エラー" 2 '' REVIEW_ID=unknown
+expect "REQUEST_ID と REVIEW_ID の両方は引数エラー" 2 '' REQUEST_ID="$ID" REVIEW_ID=2
 
 [ -z "$(ls -A "$TMPDIR")" ] && ok "一時ファイルを残さない" || ng "一時ファイルを残さない" "$(ls -A "$TMPDIR")"
 
