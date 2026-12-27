@@ -131,9 +131,9 @@ caller が sub-agent の中にいること自体はフォールバックの理�
 
 ### Step 3. 各 finding を adversarial verify する
 
-finder が出した findings を **そのまま採用しない**。finder 1 つ分の findings につき verifier 1 つを立て、**1 件ずつ指摘を反証させる** (finding ごとに立てると、同じ差分を読み直す回数が指摘の数だけ増えるため)。
+finder が出した findings を **そのまま採用しない**。verify する findings (下の件数上限を適用した後) がある finder ごとに verifier を 1 つ立て、**1 件ずつ指摘を反証させる** (finding ごとに立てると、同じ差分を読み直す回数が指摘の数だけ増えるため)。
 
-- Agent ツールが使えるなら、findings を返した finder ごとに verifier を 1 つ、並列に起動する (起動条件と prompt に入れる制約は Step 2 の finder と同じ)。使えなければ現在コンテキストで 1 件ずつ自己適用する。
+- Agent ツールが使えるなら verifier は並列に起動する (起動条件と prompt に入れる制約は Step 2 の finder と同じ)。使えなければ現在コンテキストで 1 件ずつ自己適用する。
 - verifier の prompt に含める: 担当する全 finding の全フィールド (0 始まりの連番 `index` を付ける)、差分取得コマンド、そして finding ごとに従う次の指示。
   - **この指摘を反証せよ**。差分と周辺コード (呼び出し側 / 既存のガード / 型 / テスト) を読み、指摘が成立しないなら `refuted: true`。
   - **確信が持てない場合は `refuted: true` に倒す** (誤指摘のコストを取りこぼしのコストより重く扱う)。

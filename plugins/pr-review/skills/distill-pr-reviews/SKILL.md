@@ -72,7 +72,7 @@ REVIEW.md を読むのは `compose-review` のレビュアー (LLM) で、null �
 
 スクリプトの絶対パスは **本 SKILL.md と同じディレクトリの `scripts/collect-signals.sh`** で解決する。skill 起動時に渡される SKILL.md の絶対パスから dirname を取って `<dirname>/scripts/collect-signals.sh` を組み立てれば、開発時 (`plugins/pr-review/skills/distill-pr-reviews/`)・`/plugin install` 後 (`~/.claude/plugins/cache/.../skills/distill-pr-reviews/`)・`apm install` 後 (`<consumer>/.claude/skills/distill-pr-reviews/`) のいずれの展開先でも一意に解決できる。
 
-caller から渡された入力だけを、環境変数としてスクリプトに渡す。渡されなかったキーは省く (既定値と、`OWNER` / `REPO` の自動推定、`SINCE` / `UNTIL` の計算、`OUTPUT_DIR` の確定はスクリプトが行う)。
+caller から渡された入力を環境変数としてスクリプトに渡し、渡されなかったキーは下の例から省く (値の中の `'` は `'\''` にする。既定値と、`OWNER` / `REPO` の自動推定、`SINCE` / `UNTIL` の計算、`OUTPUT_DIR` の確定はスクリプトが行う)。
 
 ```bash
 OWNER='<OWNER>' REPO='<REPO>' \
@@ -178,7 +178,7 @@ OUTPUT_DIR='<OUTPUT_DIR>' \
 #### スクリプト出力の取り扱い
 
 - 中間ファイル (`_existing_review_md.json` / `_existing_review_md.err` (取得失敗時のみ) / `_pr_list.json` / `_pr_data.jsonl` / `prs.json`) は、人が収集結果を調べられるように `${OUTPUT_DIR}` に残す。
-- 後段 (Step 2) で AI が読むのは `signals.json` のみ。判定をやり直すときも同じ (`prs.json` の内容をすべて含む)。中間ファイルは AI からは触らない。
+- 後段 (Step 2) で AI が読むのは、判定をやり直すときも含めて `signals.json` のみ。`signals.json` は `prs.json` の内容をすべて含むので、中間ファイルには触らない。
 - 0 PR の場合の `signals.json` は `meta.pr_count = 0` / `prs: []` の空状態。Step 2 / Step 3 で「該当なし」分岐に倒す。
 
 ### Step 2. AI による採否判定 (Phase C)
@@ -216,8 +216,8 @@ OUTPUT_DIR='<OUTPUT_DIR>' \
 
 3. **severity**
    - `[must]` / `[should]`: 採用優先。
-   - `[nit]` / `[question]`: severity が低いことだけを理由に棄却しない。このリポジトリの規約や設計意図を示すものは `project`、それ以外は `general` として、判断軸 1 に従って決める。
-     - nit を規約とみなすのは、どちらを選んでもよいがリポジトリ内で揃える必要がある事柄 (命名・用語・ディレクトリ構成等) で、出典が規約・合意に言及しているか、複数の人間のレビュアーが同じ指摘をしている場合 (AI / bot は人の合意を示さないので数えない)。1 人のレビュアーだけが複数 PR で繰り返しているものと、規約になりうる種類か迷うものは、判断に迷う場合として扱う。typo、名前や文の分かりやすさ、1 回だけの好み寄りの指摘は `general`。
+   - `[nit]` / `[question]`: severity が低いことだけを理由に棄却せず、判断軸 1 に従って決める。
+     - nit をこのリポジトリの規約 (`project`) とみなすのは、どちらを選んでもよいがリポジトリ内で揃える必要がある事柄 (命名・用語・ディレクトリ構成等) で、出典が規約・合意に言及しているか、複数の人間のレビュアーが同じ指摘をしている場合 (AI / bot は人の合意を示さないので数えない)。1 人のレビュアーだけが複数 PR で繰り返しているものと、規約になりうる種類か迷うものは、判断に迷う場合として扱う。typo、名前や文の分かりやすさ、1 回だけの好み寄りの指摘は `general`。
      - question は、返信で明かされた設計意図・不変条件を評価する。答えが無ければ、提案文が推測になるので棄却する。
    - `[pre_existing]`: 棄却 (本 PR の指針というより別 issue 化推奨)。
    - severity ラベルなし: body の内容から severity を推定 (推定ラベルは `severity_suggestion` に明示)。
@@ -316,7 +316,7 @@ OUTPUT_DIR='<OUTPUT_DIR>' \
 2. 「保留」セクションは個別判断 (採用 / 棄却 / 文面修正の上で採用 のどれにするか)。採用する場合の配置先候補も各項目に併記してある。`[汎用観点]` 付きの保留は、このリポジトリで繰り返し破られている一般原則か、固有性を判断しきれなかったもの (どちらかは `reason` に書いてある)。採用するなら出典を読み、どのモジュールで・なぜ破られるかという固有の文脈を足して書き、配置先もその文脈が成立する範囲で決める (一般原則のまま書いてもレビュアーの指摘はほぼ変わらない)
 3. 「棄却」セクションは記録のみ。同じ指摘が次回も繰り返し棄却されないよう判断履歴として残す
 
-再判定には `signals.json` を使う (`prs.json` の内容をすべて含む)。`prs.json` などの中間ファイルも ${OUTPUT_DIR} に残してある。
+`signals.json` (再判定に使う) と、`prs.json` などの中間ファイルは ${OUTPUT_DIR} に残してある。
 
 ---
 
