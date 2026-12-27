@@ -30,7 +30,7 @@ REVIEW.md を読むのは `compose-review` のレビュアー (LLM) で、null �
 - `FILTER_LABEL`: PR ラベルで絞り込む (例: `label:bug`)。省略時はフィルタなし。同上、`--search` に連結する。
 - `INCLUDE_AI_AUTHORED`: `> **[AI 自動投稿]**` プレフィックス付きのコメントを採否候補に含めるか。省略時 `true`。`false` の場合でも信号 (`is_ai_authored`) は付与するが、Phase C で AI が一律 reject に倒す。値は `true` / `false` を推奨するが、scripts/collect-signals.sh では大文字小文字 / 周辺空白を正規化し `1` / `yes` / `y` / `0` / `no` / `n` も受け入れる (それ以外は `exit 2`)。
 - `OUTPUT_DIR`: 出力先ディレクトリ。省略時は `/tmp/distill-pr-reviews/{repo}/{timestamp}` (例: `/tmp/distill-pr-reviews/skills/20260524T120000Z`)。caller が明示パスを指定した場合は既存ファイルがあれば上書きする。**リポジトリの作業ツリー外を指定すること** — Step 3.5 が `review-md/**/REVIEW.md` という実ファイル名の断片を書くため、リポジトリ配下に出すと `compose-review` の祖先 `REVIEW.md` 探索や次回蒸留の既存パス一覧に混入する。**リポジトリ配下のパスが渡された場合は `scripts/collect-signals.sh` が既定の `/tmp` 配下へ機械的に差し替える** (入力仕様に書くだけでは誰も実行しないため、`OUTPUT_DIR` を確定するスクリプト側で弾く)。差し替えた回は stderr WARNING に加え `meta.output_dir_relocated=true` が立つので、Step 4 の caller 報告に 1 行添える。
-  - `{repo}`: `OWNER/REPO` の `REPO` 部分 (取得失敗時は `local`)
+  - `{repo}`: `OWNER/REPO` の `REPO` 部分
   - `{timestamp}`: `date -u +%Y%m%dT%H%M%SZ` の出力
 
 明示的に持たない引数:
