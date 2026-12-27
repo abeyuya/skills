@@ -131,24 +131,24 @@ caller が sub-agent の中にいること自体はフォールバックの理�
 
 ### Step 3. 各 finding を adversarial verify する
 
-finder が出した findings を **そのまま採用しない**。1 finding につき verifier 1 つを立て、**指摘を反証させる**。
+finder が出した findings を **そのまま採用しない**。finder 1 つ分の findings につき verifier 1 つを立て、**1 件ずつ指摘を反証させる** (finding ごとに立てると、同じ差分を読み直す回数が指摘の数だけ増えるため)。
 
-- Agent ツールが使えるなら finding ごとに sub-agent を並列起動する (起動条件と prompt に入れる制約は Step 2 の finder と同じ)。使えなければ現在コンテキストで 1 件ずつ自己適用する。
-- verifier の prompt に含める: 対象 finding の全フィールド、差分取得コマンド、そして次の指示。
+- Agent ツールが使えるなら、findings を返した finder ごとに verifier を 1 つ、並列に起動する (起動条件と prompt に入れる制約は Step 2 の finder と同じ)。使えなければ現在コンテキストで 1 件ずつ自己適用する。
+- verifier の prompt に含める: 担当する全 finding の全フィールド (0 始まりの連番 `index` を付ける)、差分取得コマンド、そして finding ごとに従う次の指示。
   - **この指摘を反証せよ**。差分と周辺コード (呼び出し側 / 既存のガード / 型 / テスト) を読み、指摘が成立しないなら `refuted: true`。
   - **確信が持てない場合は `refuted: true` に倒す** (誤指摘のコストを取りこぼしのコストより重く扱う)。
   - 成立するが係留行 / 重大度が誤っている場合は `corrected_line` / `corrected_severity` を返す。
-- verifier の出力形式 (最終メッセージに JSON だけ):
+- verifier の出力形式 (最終メッセージに JSON 配列だけ。担当した finding 1 件につき 1 要素):
 
 ```json
-{"refuted": false, "reason": "反証できなかった理由 / 成立する条件 (日本語 1〜2 文)", "corrected_line": null, "corrected_severity": null}
+[{"index": 0, "refuted": false, "reason": "反証できなかった理由 / 成立する条件 (日本語 1〜2 文)", "corrected_line": null, "corrected_severity": null}]
 ```
 
 - `refuted: true` の finding は **破棄** し、件数だけ Step 5 の `fanout.refuted` に記録する (破棄した内容は出力に含めない)。
 - `corrected_line` / `corrected_severity` が返っていれば finding 側を上書きする。
 - **verify 段の集計 (必須)**: Step 5 の `fanout` に次を記録する。`refuted` = 反証されて破棄した件数、`unverified` = **verify が成立しなかった件数** (verifier の起動失敗 / 出力から `refuted` を読み取れなかった / 件数超過で verify をそもそも回さなかった、の合計 = 最終 `findings[]` のうち `confidence: "unverified"` を持つものの数)、`verified` = `confidence: "confirmed"` の件数。**`findings` が 1 件以上あるのに `verified == 0` の回は verify 段が丸ごと機能していない** ことを意味するので、caller はこれを縮退として扱う (`compose-review` 5-2 / 5-5 参照)。値を省略せず 0 も明示する。
 - **findings が 12 件を超える場合**は `severity` 降順で 12 件までを verify し、残りは破棄せず `confidence: "unverified"` を付けて残す (取りこぼし回避)。verify 済みは `confidence: "confirmed"`。
-- verifier の起動自体が失敗した finding も破棄せず `confidence: "unverified"` を付けて残す。**verifier が起動はしたが `refuted` を読み取れない出力を返した場合 (非 JSON テキスト / `refuted` キー欠落 / 真偽値でない) も同じ扱い** — verify 不成立として `confidence: "unverified"` で残す。読み取れない出力を「反証された」と解釈して破棄してはならない (verify の失敗を指摘の否定にすり替えると、実在する指摘が静かに消える)。
+- verifier の起動自体が失敗した finding も破棄せず `confidence: "unverified"` を付けて残す。**verifier が起動はしたが `refuted` を読み取れない出力を返した場合 (非 JSON テキスト / 対応する `index` の要素が無い / `refuted` キー欠落 / 真偽値でない) も同じ扱い** — verify 不成立として `confidence: "unverified"` で残す。読み取れない出力を「反証された」と解釈して破棄してはならない (verify の失敗を指摘の否定にすり替えると、実在する指摘が静かに消える)。
 
 ### Step 4. マージと正規化
 
