@@ -1,6 +1,6 @@
 ---
 name: run-pr-review
-description: PR レビュー全体を 1 コマンドで実行する thin orchestrator。PR 情報取得 / `compose-review` (現在コンテキストで直接呼ぶ) でのレビュー本文生成 / `post-pr-review` でのレビュー投稿 / `resolve-pr-threads` での過去スレッド整理を順に呼ぶ。レビュー方針 (`/pr-review-style-reference` 読み込み / プロジェクト指示ファイル / 本文生成 / 外部レビューの併用) は `compose-review` に委ねる。
+description: GitHub の PR をレビューし、結果を 1 つの Review として投稿して、指摘どおりに直った過去スレッドを resolve する。PR のレビューを頼まれたとき (PR 番号や URL の指定、または現在のブランチの PR) に使う。PR を作る前のローカルの変更には `run-local-review` を使う。
 ---
 
 # run-pr-review skill
