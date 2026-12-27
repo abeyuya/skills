@@ -13,7 +13,7 @@ PR レビューを **1 回の API コールで 1 つの Review として投稿**
 
 ### [`pr-create`](plugins/pr-create/README.md)
 
-PR を作成するときに使う skill 群。プロジェクトに PR テンプレートも本文の指示も無いときに使う **フォールバックの PR テンプレート**、UI 変更の **before / after のスクリーンショット・動画** の撮り方と添付の仕方、PR 本文に載せる **mermaid 図・画像** の描き方と描画の確認の仕方を提供する。
+PR の作成・本文更新時に使う skill 群。プロジェクト独自のテンプレートがある場合も、本文の構成と図の要否を毎回判断する。必要な図の描画と掲載を確認し、UI の変更にはスクリーンショット・動画を添付する。
 
 詳細は [plugins/pr-create/README.md](plugins/pr-create/README.md) を参照。
 

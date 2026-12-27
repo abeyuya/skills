@@ -1,16 +1,14 @@
 # pr-create plugin
 
-PR を作成するときに使う skill 群。PR 本文をどの構成で書くかの決め方と、プロジェクトに PR テンプレートも本文の指示も無いときに使う **フォールバックの PR テンプレート**、UI 変更の **before / after のスクリーンショット・動画** の撮り方と添付の仕方、PR 本文に載せる **mermaid 図・画像** の描き方と描画の確認の仕方を提供する。
+PR の新規作成時と本文の更新時 (追加 push 後を含む) は、独自テンプレートがある場合も `pr-template` と `pr-diagrams` の両方を使う。
 
 ## 提供 skill
 
 - `skills/pr-template`: PR 本文の構成を「ユーザー・プロジェクトの指示ファイルの指示 → プロジェクトの PR テンプレート (`.github/pull_request_template.md` 等) → フォールバックのテンプレート」の順で決める skill。どちらも無いときに使うフォールバックのテンプレートを [`assets/pull_request_template.md`](skills/pr-template/assets/pull_request_template.md) に同梱する (節は「このPRで実現したいこと」「関連リンク」「変更内容」「動作確認スクリーンショット」「特に人間にレビューしてほしい箇所」)。
 - `skills/pr-screenshots`: UI の変更を含む PR で、影響を受ける画面の before / after (撮影した画像・動画) と、新しい画面・機能のウォークスルーの動画を PR 本文に載せる手順を定める skill。撮り忘れた before を分岐元の worktree で撮る手順、gh の `--attach` での添付と push 後の差し替えの手順を含む。[ブラウザ](skills/pr-screenshots/scripts/record-browser.mjs) と [macOS アプリ](skills/pr-screenshots/scripts/record-macos.swift) には、カーソルの移動とクリック位置が見える録画用コードを同梱する。
-- `skills/pr-diagrams`: PR 本文に図を載せるかどうかの判断、mermaid 図の描き方、mermaid-cli での描画の確認、mermaid で表しにくい図の PNG への書き出しと添付の手順を定める skill。
+- `skills/pr-diagrams`: [掲載基準](skills/pr-diagrams/SKILL.md#図を載せるか) に従って PR 全体の差分から図の要否を判断する。必要な図を追加・更新し、投稿前に描画を、投稿後に GitHub 上の本文を確認する。
 
-いずれもモデルが自動で選んで読む想定の skill で、PR の作成・本文の更新・UI の変更の前に、description の条件に合えば読まれる。
-
-グローバルの `~/.claude/CLAUDE.md` やプロジェクトの指示ファイルに、PR のスクリーンショットや本文の書き方について別の手順を書いている場合は、その節を「pr-create の skill に従う」旨の参照に置き換える。指示ファイルは skill より優先して読まれるので、手順が食い違うと、どちらに従うかがセッションごとにぶれる。
+グローバルやプロジェクトの指示ファイルには、本文の構成や図の要否を決める前に両方の skill を読むように書く。判断基準は skill に集約する。UI 変更の前には `pr-screenshots` も読み、before を撮影する。
 
 ## 必要なもの
 

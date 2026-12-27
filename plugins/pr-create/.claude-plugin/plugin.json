@@ -1,6 +1,6 @@
 {
   "name": "pr-create",
-  "description": "PR 作成時に使う skill 群。プロジェクトに PR テンプレートも本文の指示も無いときに使うフォールバックの PR テンプレート (pr-template) / UI 変更の before・after のスクリーンショット・動画の撮影と添付 (pr-screenshots) / PR 本文に載せる mermaid 図・画像の描き方と描画の確認 (pr-diagrams) を提供する。",
+  "description": "PR の作成・本文更新時に、本文の構成を決める pr-template と、図の要否の判断から描画・掲載の確認までを行う pr-diagrams を使う。UI 変更時の撮影・添付には pr-screenshots を使う。",
   "author": {
     "name": "abeyuya",
     "url": "https://github.com/abeyuya"
