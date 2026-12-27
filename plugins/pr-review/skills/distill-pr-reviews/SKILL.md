@@ -1,6 +1,6 @@
 ---
 name: distill-pr-reviews
-description: 期間内 merged PR のレビューコメント (AI 自動投稿 + 人間レビュー両方) を集約し、REVIEW.md に追記する価値のある指摘候補を proposals.md として出力する skill。一般的なレビュー観点 (レビュアーが REVIEW.md なしでも指摘するもの) は、出典から固有の文脈を読み取れればプロジェクト固有の観点に書き直し、読み取れなければ採用候補にせず保留 / 棄却に降格する (プロジェクト固有の観点を重点的に抽出する)。各候補には配置先 REVIEW.md (root / apps/web/REVIEW.md 等のディレクトリ別) を付けて振り分け、配置先ごとにそのまま追記できる断片ファイル (review-md/) も出力する。バグ修正PR (fix型title / bugラベル / revert 等で検知) の修正diffも抽出源にし、コメントの付かない hotfix からも再発防止のレビュー観点を抽出する。取り込み判定の信号収集はスクリプト、最終的な採否分類とクラスタリングと配置先決定は AI が行う。本 skill は read-only で、REVIEW.md の編集や PR 作成は行わない。収集スクリプトが gh CLI に依存するため gh チャネル専用 (gh の GraphQL が使えない web/remote セッション等では動かない)。
+description: merged PR のレビューコメントとバグ修正 PR の diff から、REVIEW.md に追記する価値のあるプロジェクト固有のレビュー観点を抽出し、proposals.md と配置先 REVIEW.md ごとの断片ファイルに出力する。過去の PR レビューを振り返って REVIEW.md を育てたいときに使う。read-only で、REVIEW.md の編集や PR 作成は行わない。gh の GraphQL が使える環境でだけ動く (Claude Code のクラウドセッションでは動かない)。
 ---
 
 # distill-pr-reviews skill
