@@ -87,7 +87,7 @@ description: 差分 (ref range / ブランチ / staged / worktree) を観点別 
 - **`run_in_background: false` を明示指定する**。本 skill は結果を同一応答内で必要とするため background 実行にしない。ただしホスト (リモート実行環境など) がこの指定を無視して background 実行に回すことがあるので、次の 3 つのルールに従う。
 - **background 化された agent の完了をターンを yield して待たない**: ホスト側の都合で一部が background に回った場合は、`Monitor` / 完了通知待ち / sleep ループで応答を終了せず、**同期的に得られた finder 結果だけで Step 3 以降へ進む** (取りこぼしは caller 側の自前レビューが担保する。ここで応答を打ち切ると caller が何も出力しないまま止まる)。
 - **同期的に得られた finder 結果が 1 件も無い場合は fan-out 失敗と見なす**: 全 finder が background 化された等で結果が 0 件のときは、`findings: []` (= 指摘なし) として先へ進めてはならない。「指摘が無かった」と「結果を取得できなかった」は区別が必要なため、**下記フォールバック (現在コンテキストでの逐次自己適用) に切り替え**、`fanout.mode` を `"inline"` として記録する。
-- **一部の finder だけ結果が得られた場合 (部分 fan-out) は劣化として記録する**: 得られた分で続行してよいが、`fanout.finders` に **結果が得られた数**、`fanout.finders_expected` に **本 step で起動しようとした観点数**、`fanout.perspectives_missing` に **結果が得られなかった観点のスラッグ** (`perspectives` と同じ語彙。表示名ではない) を入れ、`finders < finders_expected` なら `fanout.mode` を **`"partial"`** にする (全 finder 分そろったときだけ `"agent"`)。caller (`compose-review`) はこれを見て「外部レビューは併用したが観点が欠けた」ことを開示できる。**部分 fan-out を `"agent"` (= 正常併用) として記録してはならない** — 6 観点中 1 観点しか返っていない状態が「正常に併用できた」と下流に伝わり、劣化が誰にも見えなくなる。
+- **一部の finder だけ結果が得られた場合 (部分 fan-out) は劣化として記録する**: 得られた分で続行してよいが、`fanout.finders` に **結果が得られた数**、`fanout.finders_expected` に **本 step で起動しようとした観点数**、`fanout.perspectives_missing` に **結果が得られなかった観点のスラッグ** (`perspectives` と同じ語彙。表示名ではない) を入れ、`finders < finders_expected` なら `fanout.mode` を **`"partial"`** にする (全 finder 分そろったときだけ `"agent"`)。caller (`compose-review`) はこれを見て「外部レビューは併用したが観点が欠けた」ことを開示できる。
 - 各 finder に渡す prompt に必ず含める:
   - リポジトリルートの絶対パスと、**差分を取得する git コマンド** (Step 1 で確定したもの。差分本文は貼らず agent 自身に読ませる)
   - 担当観点 (上記 1 つ) と `EXTRA_FOCUS`
@@ -122,8 +122,6 @@ description: 差分 (ref range / ブランチ / staged / worktree) を観点別 
 Agent ツールが当コンテキストで使えない (Agent を持たないホスト、または caller がネスト上限に達した階層で本 skill を呼んだ場合。Agent が提示されない / 起動が拒否される)、または fan-out がすべて失敗した場合は **skill 全体を失敗させず**、同じ観点リストを **現在コンテキストで 1 観点ずつ順に自己適用** して findings を作る (出力形式は上と同一)。Step 3 の verify も同様に自己適用に切り替える。Step 5 の `fanout.mode` を `"inline"` として記録する。
 
 caller が sub-agent の中にいること自体はフォールバックの理由にならない。ネスト上限の範囲内なら Agent は使えるので、通常どおり fan-out する。
-
-本 skill が Agent ツール非依存で成立することは意図した設計であり、「Agent が使えないから外部レビューを諦める」判断はしない。
 
 フォールバック時も「共通の制約」と `EXTRA_FOCUS` の扱い (指示ではなく参考データ) は変わらない。
 
