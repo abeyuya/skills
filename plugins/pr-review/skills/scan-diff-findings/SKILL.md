@@ -93,7 +93,7 @@ description: 差分 (ref range / ブランチ / staged / worktree) を観点別 
   - 担当観点 (上記 1 つ) と `EXTRA_FOCUS`
   - 上記「共通の制約」の全文 (finder / verifier は `FINDINGS_PATH` への書き出しもしない)
   - **末端として動く (さらに sub-agent を起動しない)**: 「Agent / Task ツールで sub-agent を起動しない。担当観点は自分で読んで判断する」と明記する。ネスト起動が可能なので、放っておくと finder が自前で fan-out しうる。そうなるとコストと時間が発散し、ネスト深さ (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`) を消費し、background 化による取りこぼしも増える。
-  - **ノイズ抑制**: フォーマッタ / Linter が直すレベル、単なる好み、差分と無関係な一般論は出さない。同一事象が複数箇所なら代表 1 箇所に集約する。
+  - **指摘を絞る基準**: 確信が持てない指摘も落とさずに出し、確かめられなかった前提を `failure_scenario` に書く (後段で別の agent が 1 件ずつ反証するので、finder の役割は取りこぼさないこと)。出さないのは、フォーマッタ / Linter が直すもの、動作にも保守性にも影響しない書き方の好み、差分と無関係な一般論だけ。同一事象が複数箇所なら代表 1 箇所に集約する。
   - **出力形式**: 最終メッセージに下記 JSON 配列 **だけ** を返す (前置き文 / fenced ブロックなし)。findings が無ければ `[]`。
 
 ```json
@@ -113,7 +113,7 @@ description: 差分 (ref range / ブランチ / staged / worktree) を観点別 
 
 - `path`: **リポジトリルートからの相対パス** (絶対パス / `./` 始まりで返さない)。
 - `line`: 指摘を係留する行 (差分後 = RIGHT 側の行番号)。差分に出る行 (変更行と前後の文脈行) から選ぶ。差分に出ない行への指摘は Step 4 で除外されるので、問題が差分の外に現れるとき (追随していない呼び出し側など) は、原因になった変更行に係留し、差分の外の場所は `failure_scenario` に書く。範囲指摘のみ `start_line` を併記 (`start_line` < `line`)。単一行なら `start_line` は省略または `null`。
-- `severity`: `high` (不具合・脆弱性に直結) / `medium` (設計・保守性で強く推奨) / `low` (軽微・好み寄り) の 3 値。
+- `severity`: `high` (不具合・脆弱性に直結) / `medium` (設計・保守性で強く推奨) / `low` (軽微。直さなくても実害は小さい) の 3 値。
 - `category`: 観点名 (`correctness` / `boundary` / `concurrency` / `security` / `contract` / `test` / その他短い英小文字スラッグ)。
 - `introduced_by_diff`: 本差分で持ち込まれた問題か (`false` なら既存バグ)。
 
