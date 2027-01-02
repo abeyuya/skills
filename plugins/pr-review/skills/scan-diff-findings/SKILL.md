@@ -105,7 +105,7 @@ description: 差分 (ref range / ブランチ / staged / worktree) を観点別 
     "severity": "high",
     "category": "correctness",
     "summary": "指摘の要約 1 文 (日本語)",
-    "failure_scenario": "どの入力 / 状態で何が壊れるか (日本語 1〜2 文)",
+    "failure_scenario": "どの入力 / 状態で何が壊れるか (日本語。差分を読む人が自分で確かめられる具体さで)",
     "introduced_by_diff": true
   }
 ]
