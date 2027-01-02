@@ -112,7 +112,7 @@ description: 差分 (ref range / ブランチ / staged / worktree) を観点別 
 ```
 
 - `path`: **リポジトリルートからの相対パス** (絶対パス / `./` 始まりで返さない)。
-- `line`: 指摘を係留する行 (差分後 = RIGHT 側の行番号)。範囲指摘のみ `start_line` を併記 (`start_line` < `line`)。単一行なら `start_line` は省略または `null`。
+- `line`: 指摘を係留する行 (差分後 = RIGHT 側の行番号)。差分に出る行 (変更行と前後の文脈行) から選ぶ。差分に出ない行への指摘は Step 4 で除外されるので、問題が差分の外に現れるとき (追随していない呼び出し側など) は、原因になった変更行に係留し、差分の外の場所は `failure_scenario` に書く。範囲指摘のみ `start_line` を併記 (`start_line` < `line`)。単一行なら `start_line` は省略または `null`。
 - `severity`: `high` (不具合・脆弱性に直結) / `medium` (設計・保守性で強く推奨) / `low` (軽微・好み寄り) の 3 値。
 - `category`: 観点名 (`correctness` / `boundary` / `concurrency` / `security` / `contract` / `test` / その他短い英小文字スラッグ)。
 - `introduced_by_diff`: 本差分で持ち込まれた問題か (`false` なら既存バグ)。
@@ -137,7 +137,7 @@ finder が出した findings を **そのまま採用しない**。verify する
 - verifier の prompt に含める: 担当する全 finding の全フィールド (0 始まりの連番 `index` を付ける)、差分取得コマンド、そして finding ごとに従う次の指示。
   - **この指摘を反証せよ**。差分と周辺コード (呼び出し側 / 既存のガード / 型 / テスト) を読み、指摘が成立しないなら `refuted: true`。
   - **確信が持てない場合は `refuted: true` に倒す** (誤指摘のコストを取りこぼしのコストより重く扱う)。
-  - 成立するが係留行 / 重大度が誤っている場合は `corrected_line` / `corrected_severity` を返す。
+  - 成立するが係留行 / 重大度が誤っている場合は `corrected_line` / `corrected_severity` を返す (`corrected_line` も差分に出る行から選ぶ)。
 - verifier の出力形式 (最終メッセージに JSON 配列だけ。担当した finding 1 件につき 1 要素):
 
 ```json
@@ -153,7 +153,7 @@ finder が出した findings を **そのまま採用しない**。verify する
 ### Step 4. マージと正規化
 
 - **path の正規化**: すべての `path` を Step 1 のリポジトリルート相対に揃える (絶対パスは root prefix を除去、`./` 始まりは除去)。差分見出しから写した `"b/..."` / `"a/..."` 形式は、引用符と `a/` / `b/` を外し、C 形式のエスケープ (`\"` / `\\` / `\t` / `\n` / 8 進の `\ooo`) を戻す。
-- **範囲外除外**: 差分に含まれないファイルや、差分に含まれない行 (未変更行) に係留した findings は除外する。変更ファイル一覧との機械的な突き合わせは caller が行う (`compose-review` 5-3)。
+- **範囲外除外**: 差分に含まれないファイルや、差分に出ない行に係留した findings は除外する。差分に出る文脈行は範囲内とする (既存バグの指摘は未変更の行に付くことが多いため)。変更ファイル一覧との機械的な突き合わせは caller が行う (`compose-review` 5-3)。
 - **重複排除**: 同一 `path` かつ行が重なり同主旨の findings は 1 件に集約し、`severity` は高い方 (`high` > `medium` > `low`)、`confidence` は低い方 (`unverified` を残す) を採る。`category` が異なっても論点が同じなら集約し、位置が同じでも論点が別なら両方残す。
 - **並び順**: `severity` 降順 → 同 severity 内は `confidence` (`confirmed` を `unverified` より先) → `path` / `line` 昇順。`compose-review` が上位から扱えるようにする。`confidence` を tie-break に挟むのは、12 件超で一部しか verify できなかった回に `MAX_FINDINGS` の絞り込みが **verify を通った指摘を落として未検証の指摘を残す** のを防ぐため。
 - **件数上限**: `MAX_FINDINGS` が正の整数なら上位 N 件に絞り、落とした件数を `omitted_count` に入れる (`unlimited` / 省略時は `omitted_count: 0`)。
