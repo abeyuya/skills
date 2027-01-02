@@ -152,6 +152,7 @@ finder が出した findings をそのまま採用しない。verify する find
 
 - **path の正規化**: すべての `path` を Step 1 のリポジトリルート相対に揃える (絶対パスは root prefix を除去、`./` 始まりは除去)。差分見出しから写した `"b/..."` / `"a/..."` 形式は、引用符と `a/` / `b/` を外し、C 形式のエスケープ (`\"` / `\\` / `\t` / `\n` / 8 進の `\ooo`) を戻す。
 - **範囲外除外**: 差分に含まれないファイルや、差分に出ない行に係留した findings は除外する。差分に出る文脈行は範囲内とする (既存バグの指摘は未変更の行に付くことが多いため)。変更ファイル一覧との機械的な突き合わせは caller が行う (`compose-review` 5-3)。
+- **範囲の補正**: `start_line` が `line` 以上か、`line` と同じ hunk に無い finding は、`start_line` を `null` にして単一行の指摘にする (`corrected_line` で `line` だけが動いた場合を含む。不正な範囲が 1 件でもあると、GitHub が Review 全体の投稿を拒否しうるため)。
 - **重複排除**: 同一 `path` かつ行が重なり同主旨の findings は 1 件に集約し、`severity` は高い方 (`high` > `medium` > `low`)、`confidence` は低い方 (`unverified` を残す) を採る。`category` が異なっても論点が同じなら集約し、位置が同じでも論点が別なら両方残す。
 - **並び順**: `severity` 降順 → 同 severity 内は `confidence` (`confirmed` を `unverified` より先) → `path` / `line` 昇順。`compose-review` が上位から扱えるようにする。`confidence` を tie-break に挟むのは、12 件超で一部しか verify できなかった回に `MAX_FINDINGS` の絞り込みが verify を通った指摘を落として未検証の指摘を残すのを防ぐため。
 - **件数上限**: `MAX_FINDINGS` が正の整数なら上位 N 件に絞り、落とした件数を `omitted_count` に入れる (`unlimited` / 省略時は `omitted_count: 0`)。
