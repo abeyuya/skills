@@ -146,7 +146,7 @@ finder が出した findings を **そのまま採用しない**。verify する
 
 - `refuted: true` の finding は **破棄** し、件数だけ Step 5 の `fanout.refuted` に記録する (破棄した内容は出力に含めない)。
 - `corrected_line` / `corrected_severity` が返っていれば finding 側を上書きする。
-- **verify 段の集計 (必須)**: Step 5 の `fanout` に次を記録する。`refuted` = 反証されて破棄した件数、`unverified` = **verify が成立しなかった件数** (verifier の起動失敗 / 出力から `refuted` を読み取れなかった / 件数超過で verify をそもそも回さなかった、の合計 = 最終 `findings[]` のうち `confidence: "unverified"` を持つものの数)、`verified` = `confidence: "confirmed"` の件数。**`findings` が 1 件以上あるのに `verified == 0` の回は verify 段が丸ごと機能していない** ことを意味するので、caller はこれを縮退として扱う (`compose-review` 5-2 / 5-5 参照)。値を省略せず 0 も明示する。
+- **verify 段の集計 (必須)**: Step 5 の `fanout` に、Step 4 の除外・集約・件数上限を適用する前の件数で次を記録する (3 つの合計は `findings_raw` に一致する)。`refuted` = 反証されて破棄した件数、`unverified` = **verify が成立しなかった件数** (verifier の起動失敗 / 出力から `refuted` を読み取れなかった / 件数超過で verify をそもそも回さなかった、の合計)、`verified` = verify を通って `confidence: "confirmed"` を付けた件数。**`findings` が 1 件以上あるのに `verified == 0` の回は verify 段が丸ごと機能していない** ことを意味するので、caller はこれを縮退として扱う (`compose-review` 5-2 / 5-5 参照)。値を省略せず 0 も明示する。
 - **findings が 12 件を超える場合**は `severity` 降順で 12 件までを verify し、残りは破棄せず `confidence: "unverified"` を付けて残す (取りこぼし回避)。verify 済みは `confidence: "confirmed"`。
 - verifier の起動自体が失敗した finding も破棄せず `confidence: "unverified"` を付けて残す。**verifier が起動はしたが `refuted` を読み取れない出力を返した場合 (非 JSON テキスト / 対応する `index` の要素が無い / `refuted` キー欠落 / 真偽値でない) も同じ扱い** — verify 不成立として `confidence: "unverified"` で残す。読み取れない出力を「反証された」と解釈して破棄してはならない (verify の失敗を指摘の否定にすり替えると、実在する指摘が静かに消える)。
 
