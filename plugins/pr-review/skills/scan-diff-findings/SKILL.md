@@ -112,7 +112,7 @@ description: 差分 (ref range / ブランチ / staged / worktree) を観点別 
 ```
 
 - `path`: リポジトリルートからの相対パス (絶対パス / `./` 始まりで返さない)。
-- `line`: 指摘を係留する行 (差分後 = RIGHT 側の行番号)。差分に出る行 (変更行と前後の文脈行) から選ぶ。差分に出ない行への指摘は Step 4 で除外されるので、問題が差分の外に現れるとき (追随していない呼び出し側など) は、原因になった変更行に係留し、差分の外の場所は `failure_scenario` に書く。範囲指摘のみ `start_line` を併記 (`start_line` < `line`)。単一行なら `start_line` は省略または `null`。
+- `line`: 指摘を係留する行 (差分後 = RIGHT 側の行番号)。差分に出る行 (変更行と前後の文脈行) から選ぶ。差分に出ない行への指摘は後段で除外されるので、問題が差分の外に現れるとき (追随していない呼び出し側など) は、原因になった変更行に係留し、差分の外の場所は `failure_scenario` に書く。範囲指摘のみ `start_line` を併記 (`start_line` < `line`)。単一行なら `start_line` は省略または `null`。
 - `severity`: `high` (不具合・脆弱性に直結) / `medium` (設計・保守性で強く推奨) / `low` (軽微。直さなくても実害は小さい) の 3 値。
 - `category`: 観点名 (`correctness` / `boundary` / `concurrency` / `security` / `contract` / `test` / その他短い英小文字スラッグ)。
 - `introduced_by_diff`: 本差分で持ち込まれた問題か (`false` なら既存バグ)。
